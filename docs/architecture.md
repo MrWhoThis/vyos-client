@@ -258,6 +258,7 @@ different VyOS REST endpoints and never conflated:
 - **Operational data** (`GET /api/system/info`, `/api/system/resources`,
   `/api/interfaces`, `/api/neighbors/{family}`, `/api/routes`,
   `/api/dhcp/leases`, `/api/dhcpv6/leases`, `/api/dhcp/client-leases`,
+  `/api/nat/translations`,
   `/api/container/states`, `/api/vpn/ipsec/tunnels`,
   `/api/vpn/users/{server}` and others) — what's
   actually *running*, via VyOS's `/show` op-mode endpoint
