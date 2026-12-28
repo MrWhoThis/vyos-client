@@ -1,37 +1,47 @@
-import { SegmentedControl, Text } from '@mantine/core'
-import { useMemo, useState } from 'react'
-import { AreaAction } from '../../components/AreaLayout'
-import type { Column } from '../../components/DataTable'
-import FilteredTable from '../../components/FilteredTable'
-import RefreshControl from '../../components/RefreshControl'
-import StatusPanel from '../../components/StatusPanel'
-import { useLiveState } from '../../hooks/useLiveState'
+import { Group, SegmentedControl, Text } from '@mantine/core'
+import { useState } from 'react'
+import DataTable, { type Column } from '../../components/DataTable'
+import LoadButton from '../../components/LoadButton'
+import Section from '../../components/Section'
+import SuggestField from '../../components/SuggestField'
+import TextField from '../../components/TextField'
+import NothingTracked from '../../components/diagnostics/NothingTracked'
+import { useOnRequest } from '../../hooks/useOnRequest'
+import { ipAddressError, numberError } from '../../lib/fieldChecks'
 import { formatHits } from '../../lib/formatBytes'
 import { formatDuration } from '../../lib/formatDuration'
-import { translationRows, type TranslationRow } from '../../lib/natTranslations'
-import { compareNumbers, compareStrings } from '../../lib/sortable'
-import { getNATTranslations, type NATTranslation, type NATTranslations } from '../../lib/vyosApi'
+import { compareNames, compareNumbers, compareStrings } from '../../lib/sortable'
+import {
+  getNATTranslations,
+  type NATTranslation,
+  type NATTranslationFilter,
+  type NATTranslations,
+} from '../../lib/vyosApi'
 
-const KINDS = [
+type Kind = 'all' | 'source' | 'destination'
+
+const KINDS: { value: Kind; label: string }[] = [
   { value: 'all', label: 'All' },
   { value: 'source', label: 'Source' },
   { value: 'destination', label: 'Destination' },
 ]
 
-const isOfKind = (kind: string, { translatedSource, translatedDestination }: NATTranslation) =>
-  kind === 'all' || !!(kind === 'source' ? translatedSource : translatedDestination)
+const PROTOCOLS = ['tcp', 'udp', 'icmp', 'gre']
 
-const columns: Column<TranslationRow>[] = [
+/** ICMP connections can look the same, so `index` is the key. */
+type Row = NATTranslation & { index: number }
+
+const columns: Column<Row>[] = [
   {
     label: 'Source',
     render: ({ source, translatedSource }) => <Endpoint before={source} after={translatedSource} />,
-    compare: (a, b) => compareNumbers(a.sourceOrder, b.sourceOrder),
+    compare: (a, b) => compareNames(a.source, b.source),
     mono: true,
   },
   {
     label: 'Destination',
     render: ({ destination, translatedDestination }) => <Endpoint before={destination} after={translatedDestination} />,
-    compare: (a, b) => compareNumbers(a.destinationOrder, b.destinationOrder),
+    compare: (a, b) => compareNames(a.destination, b.destination),
     mono: true,
   },
   {
@@ -53,7 +63,7 @@ const columns: Column<TranslationRow>[] = [
   },
 ]
 
-const trafficColumns: Column<TranslationRow>[] = [
+const trafficColumns: Column<Row>[] = [
   {
     label: 'Sent',
     render: ({ sent }) => sent && formatHits(sent),
@@ -66,77 +76,104 @@ const trafficColumns: Column<TranslationRow>[] = [
   },
 ]
 
-const markColumn: Column<TranslationRow> = {
-  label: 'Mark',
-  render: ({ mark }) => mark,
-  compare: (a, b) => compareNumbers(Number(a.mark ?? 0), Number(b.mark ?? 0)),
-  mono: true,
-}
-
-const zoneColumn: Column<TranslationRow> = {
-  label: 'Zone',
-  render: ({ zone }) => zone,
-  compare: (a, b) => compareNumbers(Number(a.zone ?? 0), Number(b.zone ?? 0)),
-  mono: true,
-}
-
 /** The connections that the router translates now, whichever rule does it. */
 export default function TranslationsPage() {
-  const query = useLiveState({ queryKey: ['nat-translations'], queryFn: getNATTranslations })
+  const [kind, setKind] = useState<Kind>('all')
+  const [address, setAddress] = useState('')
+  const [port, setPort] = useState('')
+  const [protocol, setProtocol] = useState('')
+  const addressError = ipAddressError(address, 'IPv4')
+  const portError = numberError(port, 1, 65535)
+  const filter: NATTranslationFilter = {
+    kind: kind === 'all' ? undefined : kind,
+    address: address.trim() || undefined,
+    port: Number(port) || undefined,
+    protocol: protocol.trim() || undefined,
+  }
+  // Another filter needs another answer from VyOS, so it takes away the table.
+  const query = useOnRequest(['nat-translations', filter], () => getNATTranslations(filter))
 
   return (
-    <>
-      <AreaAction>
-        <RefreshControl />
-      </AreaAction>
-
-      <StatusPanel
-        query={query}
+    <form
+      noValidate
+      onSubmit={(e) => {
+        e.preventDefault()
+        void query.refetch()
+      }}
+    >
+      <Section
         title="Active translations"
         help="The connections that the router translates now. The source is who opened the connection, and an arrow shows the address after NAT. Sent is what the source sent, received are the answers. VyOS doesn't say which rule it was."
-        error="Failed to load the NAT translations."
+        action={
+          <LoadButton
+            query={query}
+            label="Show translations"
+            error="Failed to load the NAT translations."
+            disabled={!!(addressError || portError)}
+            submits
+          />
+        }
       >
-        {(data) => <Translations {...data} />}
-      </StatusPanel>
-    </>
+        <Group align="flex-start" gap="sm" mb="sm">
+          <TextField
+            label="Address"
+            placeholder="192.168.1.20"
+            hint="Before or after NAT. Empty for all."
+            value={address}
+            onChange={setAddress}
+            error={addressError}
+            w={{ base: '100%', xs: 220 }}
+          />
+          <TextField
+            label="Port"
+            placeholder="443"
+            hint="Of either end, before or after NAT."
+            value={port}
+            onChange={setPort}
+            error={portError}
+            w={{ base: '100%', xs: 130 }}
+          />
+          <SuggestField
+            label="Protocol"
+            placeholder="tcp"
+            suggestions={PROTOCOLS}
+            value={protocol}
+            onChange={setProtocol}
+            w={{ base: '100%', xs: 130 }}
+          />
+          <SegmentedControl<Kind>
+            aria-label="Kind of NAT"
+            data={KINDS}
+            value={kind}
+            onChange={setKind}
+            mt={{ base: 0, xs: 24 }}
+          />
+        </Group>
+        {query.data && <Translations {...query.data} />}
+      </Section>
+    </form>
   )
 }
 
-function Translations({ translations, listsTraffic }: NATTranslations) {
-  const [kind, setKind] = useState('all')
-  const all = useMemo(() => translationRows(translations), [translations])
-  const rows = useMemo(() => all.filter((row) => isOfKind(kind, row)), [all, kind])
-  const counted = all.some(({ sent }) => sent)
+function Translations({ tracked, total, translations, listsTraffic, countsTraffic }: NATTranslations) {
+  if (tracked === 0) return <NothingTracked family="IPv4" />
 
   return (
     <>
-      <SegmentedControl aria-label="Kind of NAT" data={KINDS} value={kind} onChange={setKind} mb="xs" />
-      {rows.length > 0 && (
+      {total > 0 && (
         <Text size="xs" c="dimmed" mb="xs">
-          {rows.length.toLocaleString('en')} active {rows.length === 1 ? 'translation' : 'translations'}
+          {total.toLocaleString('en')} active {total === 1 ? 'translation' : 'translations'}
+          {total > translations.length &&
+            `, only ${translations.length} of them are shown. Use the filters to find others.`}
         </Text>
       )}
-      <FilteredTable
-        rows={rows}
+      <DataTable
+        rows={translations.map((translation, index) => ({ ...translation, index }))}
         rowKey={({ index }) => String(index)}
-        columns={[
-          ...columns,
-          ...(counted ? trafficColumns : []),
-          ...(all.some(({ mark }) => mark) ? [markColumn] : []),
-          ...(all.some(({ zone }) => zone) ? [zoneColumn] : []),
-        ]}
-        filterBy={({ source, translatedSource = '', destination, translatedDestination = '', protocol, state }) => [
-          source,
-          translatedSource,
-          destination,
-          translatedDestination,
-          protocol,
-          state,
-        ]}
-        filterPlaceholder="Part of an address, port, protocol or state"
-        empty={kind === 'all' ? 'No active translations now.' : `No active ${kind} translations now.`}
+        columns={countsTraffic ? [...columns, ...trafficColumns] : columns}
+        empty="No active translations found."
       />
-      {all.length > 0 && listsTraffic && !counted && (
+      {total > 0 && listsTraffic && !countsTraffic && (
         <Text size="xs" c="dimmed" mt="xs">
           The router doesn't count the traffic of connections. To see it, set "system conntrack flow-accounting" in the
           Config Tree. It then counts for new connections.

@@ -2,7 +2,10 @@ package vyos
 
 import (
 	"context"
+	"net/netip"
+	"slices"
 	"strconv"
+	"strings"
 )
 
 // NATTranslation is a connection whose source or destination the router
@@ -16,9 +19,6 @@ type NATTranslation struct {
 	// ExpiresSeconds is the time until the router forgets the connection if
 	// it stays quiet. It is missing for one that a flowtable has taken over.
 	ExpiresSeconds *int `json:"expiresSeconds,omitempty"`
-	// Mark is missing if it is 0. Zone is the table of the VRF, if any.
-	Mark string `json:"mark,omitempty"`
-	Zone string `json:"zone,omitempty"`
 }
 
 // Traffic is what a connection has transferred in one direction.
@@ -27,33 +27,96 @@ type Traffic struct {
 	Bytes   int64 `json:"bytes"`
 }
 
+// NATKind is which end of a connection is translated.
+type NATKind string
+
+const (
+	SourceNAT      NATKind = "source"
+	DestinationNAT NATKind = "destination"
+)
+
+// NATFilter selects translations. Its zero value selects all of them.
+type NATFilter struct {
+	Kind NATKind
+	// Address is one before or after NAT, of either end.
+	Address netip.Addr
+	// Port is likewise, and doesn't have to be the one of Address: this way,
+	// the address of a client and the port of a server find its connections.
+	Port uint16
+	// Protocol is the name as VyOS writes it, such as "tcp", in any case.
+	Protocol string
+}
+
 // NATTranslations are the active ones.
 type NATTranslations struct {
+	// Tracked is how many IPv4 connections the router tracks altogether, also
+	// without NAT.
+	Tracked int `json:"tracked"`
+	// Total is how many translations match the filter. Translations has only
+	// the first.
+	Total        int              `json:"total"`
 	Translations []NATTranslation `json:"translations"`
 	// ListsTraffic is whether this version of VyOS lists the traffic of
 	// connections, if the router counts it. 2025.11 doesn't.
 	ListsTraffic bool `json:"listsTraffic"`
+	// CountsTraffic is whether the router counted the traffic of any
+	// translation, also of those that the filter leaves out.
+	CountsTraffic bool `json:"countsTraffic"`
 }
 
-// ShowNATTranslations returns the active translations for IPv4, whatever makes
-// them: source, destination and static rules, but also the port mappings of
-// containers. VyOS doesn't know which rule it was.
+// ShowNATTranslations returns up to limit active translations for IPv4,
+// whatever makes them: source, destination and static rules, but also the port
+// mappings of containers. VyOS doesn't know which rule it was, and can only
+// list all connections.
 //
 // `show nat source translations` reads the same table, but leaves out the
 // other end of the connection, its state and its traffic.
-func (c *Client) ShowNATTranslations(ctx context.Context) (*NATTranslations, error) {
+func (c *Client) ShowNATTranslations(ctx context.Context, filter NATFilter, limit int) (*NATTranslations, error) {
 	rows, err := c.showConnectionTable(ctx, "ipv4")
 	if err != nil {
 		return nil, err
 	}
-	result := &NATTranslations{Translations: []NATTranslation{}}
+	result := &NATTranslations{Tracked: len(rows), Translations: []NATTranslation{}}
 	for _, row := range rows {
 		_, result.ListsTraffic = row["Original packets"]
-		if translation, ok := natTranslation(row); ok {
+		translation, ok := natTranslation(row)
+		if !ok {
+			continue
+		}
+		result.CountsTraffic = result.CountsTraffic || translation.Sent != nil
+		if !filter.matches(translation) {
+			continue
+		}
+		result.Total++
+		if len(result.Translations) < limit {
 			result.Translations = append(result.Translations, translation)
 		}
 	}
 	return result, nil
+}
+
+func (f NATFilter) matches(t NATTranslation) bool {
+	if f.Kind == SourceNAT && t.TranslatedSource == "" || f.Kind == DestinationNAT && t.TranslatedDestination == "" {
+		return false
+	}
+	if f.Protocol != "" && !strings.EqualFold(f.Protocol, t.Protocol) {
+		return false
+	}
+	ends := []string{t.Source, t.Destination, t.TranslatedSource, t.TranslatedDestination}
+	if f.Address.IsValid() {
+		address := f.Address.Unmap()
+		if !slices.ContainsFunc(ends, func(end string) bool {
+			_, ok := connectionEnd(end, t.Protocol, address)
+			return ok
+		}) {
+			return false
+		}
+	}
+	if f.Port != 0 {
+		port := ":" + strconv.Itoa(int(f.Port))
+		return slices.ContainsFunc(ends, func(end string) bool { return strings.HasSuffix(end, port) })
+	}
+	return true
 }
 
 // natTranslation reports whether the connection is translated: without NAT,
@@ -66,7 +129,6 @@ func natTranslation(row map[string]string) (NATTranslation, bool) {
 			Source:      row["Original src"],
 			Destination: row["Original dst"],
 		},
-		Zone: row["Zone"],
 	}
 	if row["Reply dst"] != t.Source {
 		t.TranslatedSource = row["Reply dst"]
@@ -76,9 +138,6 @@ func natTranslation(row map[string]string) (NATTranslation, bool) {
 	}
 	if t.TranslatedSource == "" && t.TranslatedDestination == "" {
 		return t, false
-	}
-	if row["Mark"] != "0" {
-		t.Mark = row["Mark"]
 	}
 	// VyOS prints 0 if it doesn't count. A connection has at least the packet
 	// that opened it.

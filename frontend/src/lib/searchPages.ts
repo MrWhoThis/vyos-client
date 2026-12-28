@@ -13,6 +13,7 @@ export const OTHER_WORDS: Record<string, string> = {
   '/nat/source': 'masquerade snat',
   '/nat/destination': 'port forwarding dnat',
   '/nat/static': 'one-to-one 1:1',
+  '/nat/translations': 'conntrack sessions connections',
   '/policy/local-route': 'policy based routing pbr',
   '/qos/policies': 'traffic shaping bandwidth limit',
   '/high-availability/vrrp': 'failover cluster',
