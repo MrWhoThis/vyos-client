@@ -132,9 +132,9 @@ tunnel that is down, with links to it. It only appears if there is something.
   whose rules you can move, groups with what uses them, and global options.
   A button shows the addresses in dynamic groups.
 - **NAT** — source, destination and static rules. A button shows the hits of
-  source and destination rules, and of those in rulesets. Translations lists the
-  connections that the router translates now, with their traffic if
-  `system conntrack flow-accounting` is set.
+  source and destination rules, and of those in rulesets. Translations lists on
+  request the connections that the router translates now, by kind and address,
+  with their traffic if `system conntrack flow-accounting` is set.
 - **VPN** — IPsec (crypto groups, site-to-site, remote access, settings),
   L2TP, PPTP, SSTP and OpenConnect. Certificates and keys come from PKI,
   also those that are only queued yet. Shows which tunnels are up and who is
