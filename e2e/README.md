@@ -210,7 +210,8 @@ created, changed and deleted, and the hits of an input rule),
 `firewall-zones.spec.ts` (zones with
 members and rulesets of both families, likewise),
 `nat.spec.ts` (source, destination and static rules, created, changed
-and deleted, and the hits of a destination rule), `dhcp.spec.ts` (the server switched on
+and deleted, the hits of a destination rule, and the state and traffic of an active
+translation), `dhcp.spec.ts` (the server switched on
 from the list of services with two networks, ranges and reservations, then
 changed and paused), `qos.spec.ts` (policies with classes, matches and a
 match group, assigned to eth1, created, changed and deleted),

@@ -55,6 +55,7 @@ const FilesPage = lazyPage(() => import('./pages/FilesPage'))
 const DestinationRulesPage = lazyPage(() => import('./pages/nat/DestinationRulesPage'))
 const SourceRulesPage = lazyPage(() => import('./pages/nat/SourceRulesPage'))
 const StaticRulesPage = lazyPage(() => import('./pages/nat/StaticRulesPage'))
+const TranslationsPage = lazyPage(() => import('./pages/nat/TranslationsPage'))
 const WanPage = lazyPage(() => import('./pages/loadbalancing/WanPage'))
 const HaproxyPage = lazyPage(() => import('./pages/loadbalancing/HaproxyPage'))
 const HaproxyBackendPage = lazyPage(() => import('./pages/loadbalancing/HaproxyBackendPage'))
@@ -189,6 +190,7 @@ export default function App() {
             <Route path="source" element={<SourceRulesPage />} />
             <Route path="destination" element={<DestinationRulesPage />} />
             <Route path="static" element={<StaticRulesPage />} />
+            <Route path="translations" element={<TranslationsPage />} />
           </Route>
 
           <Route path="/load-balancing" element={<LoadBalancingLayout />}>
