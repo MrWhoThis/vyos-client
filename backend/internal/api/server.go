@@ -191,6 +191,7 @@ func (s *Server) Routes() http.Handler {
 	mux.Handle("GET /api/firewall/dynamic-groups/members", authed(s.handleDynamicGroupMembers))
 	mux.Handle("GET /api/nat/source/hits", authed(s.handleNATHits("source")))
 	mux.Handle("GET /api/nat/destination/hits", authed(s.handleNATHits("destination")))
+	mux.Handle("GET /api/nat/translations", authed(s.handleNATTranslations))
 
 	mux.Handle("GET /api/container/states", authed(s.handleContainerStates))
 	mux.Handle("GET /api/container/images", authed(s.handleContainerImages))
