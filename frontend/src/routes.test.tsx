@@ -38,6 +38,8 @@ function renderRoutes(...addresses: string[]) {
 const domainName = () => screen.findByRole('textbox', { name: 'Domain name' })
 const question = () => screen.queryByRole('dialog', { name: 'Discard your input?' })
 const click = (name: string) => userEvent.click(screen.getByRole('button', { name }))
+const queueDrawer = () =>
+  userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Queue changes' }))
 const openLogs = () => userEvent.click(screen.getByRole('link', { name: 'Logs' }))
 const asksOnUnload = () => !window.dispatchEvent(new Event('beforeunload', { cancelable: true }))
 
@@ -58,7 +60,7 @@ beforeEach(() => {
       return HttpResponse.json({ data: CONFIG[path as keyof typeof CONFIG] ?? null })
     }),
     http.get('/api/logs', () => HttpResponse.json({ lines: [], truncated: false })),
-    http.get('/api/interfaces', () => HttpResponse.json([])),
+    http.get('/api/interfaces', () => HttpResponse.json({ interfaces: [] })),
   )
 })
 
@@ -203,6 +205,15 @@ describe('no question', () => {
     expect(await domainName()).toHaveValue('example.com')
     expect(address()).toBe('/system/general')
   })
+})
+
+it('opens a new routing table without asking about its form', async () => {
+  const { address } = renderRoutes('/protocols/static')
+  await userEvent.click(await screen.findByRole('button', { name: 'Add table' }))
+  await fill(screen.getByRole('textbox', { name: 'Number' }), '110')
+  await queueDrawer()
+  await waitFor(() => expect(address()).toBe('/protocols/static/110'))
+  expect(question()).not.toBeInTheDocument()
 })
 
 it('redirects old addresses', async () => {

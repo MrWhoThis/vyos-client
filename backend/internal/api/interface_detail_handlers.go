@@ -20,6 +20,20 @@ func (s *Server) handleLinkChanges(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, changes)
 }
 
+func (s *Server) handleEthernetCard(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	if !vyos.IsEthernetInterfaceName(name) {
+		writeError(w, http.StatusNotFound, "unknown interface")
+		return
+	}
+	card, err := s.VyOS.ShowEthernetCard(r.Context(), name)
+	if err != nil {
+		s.handleVyOSError(w, "fetching the abilities of the network card", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, card)
+}
+
 type dhcpClientLeasesResponse struct {
 	Leases []vyos.DHCPClientLease `json:"leases"`
 }
@@ -58,4 +72,46 @@ func (s *Server) handleBridgeMACs(w http.ResponseWriter, r *http.Request) {
 		macs = append(macs, found...)
 	}
 	writeJSON(w, http.StatusOK, bridgeMACsResponse{MACs: macs})
+}
+
+type wireGuardResponse struct {
+	Interfaces []vyos.WireGuardStatus `json:"interfaces"`
+}
+
+// handleWireGuard asks for one interface after the other, like
+// handleBridgeMACs.
+func (s *Server) handleWireGuard(w http.ResponseWriter, r *http.Request) {
+	interfaces, err := s.VyOS.ShowInterfaces(r.Context())
+	if err != nil {
+		s.handleVyOSError(w, "fetching interfaces", err)
+		return
+	}
+	states := []vyos.WireGuardStatus{}
+	for _, iface := range interfaces {
+		if !vyos.IsWireGuardName(iface.Name) {
+			continue
+		}
+		state, err := s.VyOS.ShowWireGuard(r.Context(), iface.Name)
+		if err != nil {
+			s.handleVyOSError(w, "fetching the WireGuard state", err)
+			return
+		}
+		if state != nil {
+			states = append(states, *state)
+		}
+	}
+	writeJSON(w, http.StatusOK, wireGuardResponse{Interfaces: states})
+}
+
+type openVPNResponse struct {
+	Servers []vyos.OpenVPNServer `json:"servers"`
+}
+
+func (s *Server) handleOpenVPN(w http.ResponseWriter, r *http.Request) {
+	servers, err := s.VyOS.ShowOpenVPNServers(r.Context())
+	if err != nil {
+		s.handleVyOSError(w, "fetching the OpenVPN clients", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, openVPNResponse{Servers: servers})
 }

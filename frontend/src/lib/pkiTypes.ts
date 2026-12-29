@@ -30,9 +30,8 @@
  * other interfaces), plus X.509 default subject fields (`pki x509
  * default` - only meaningful to VyOS's own `generate` CLI flow, but a
  * small flat form, cheap to include). Deliberately Config-Tree-only:
- * `pki openssh` (SSH host keys) and `pki openvpn shared-secret`
- * (OpenVPN-specific, and this app doesn't cover OpenVPN configuration
- * itself yet).
+ * `pki openssh` (SSH host keys). `pki openvpn shared-secret` is in
+ * openvpnKeyForm.ts.
  *
  * Private keys - and, per the existing SSH-public-key precedent (see
  * systemTypes.ts's doc comment), *public* keys too - are masked
@@ -109,6 +108,12 @@ export interface PKIKeyPair {
   passwordProtected: boolean
 }
 
+/** A key in the format of OpenSSH, for example to sign the keys of users. */
+export interface PKIOpensshKey extends PKIKeyPair {
+  /** VyOS only knows ssh-rsa. */
+  type: string
+}
+
 export interface PKIX509Defaults {
   country?: string
   state?: string
@@ -125,5 +130,6 @@ export interface PKIConfig {
   certificates: PKICertificate[]
   dhParams: PKIDHParams[]
   keyPairs: PKIKeyPair[]
+  opensshKeys: PKIOpensshKey[]
   x509Defaults: PKIX509Defaults
 }

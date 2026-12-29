@@ -113,6 +113,68 @@ describe('DnsForwardingPage', () => {
     ])
   })
 
+  it('changes the rare options, and shows only groups with values', async () => {
+    load({ dns: { forwarding: { ...SERVICE.dns.forwarding, options: { 'ecs-ipv4-bits': '20' } } } })
+    renderWithProviders(<DnsForwardingPage />)
+    await screen.findByText('corp.example.com')
+    expect(field('Bits of IPv4 addresses')).toHaveValue('20')
+    expect(screen.queryByRole('textbox', { name: 'Prefix' })).not.toBeInTheDocument()
+
+    await click('Devices with only IPv6 (DNS64)')
+    await fill(field('Prefix'), '64:ff9b::/64')
+    expect(field('Prefix')).toHaveAccessibleDescription('Enter a prefix with the length /96.')
+    await fill(field('Prefix'), '64:ff9b::/96')
+    await fill(field('Bits of IPv4 addresses'), '')
+    await click('Contact with other servers')
+    await userEvent.type(choice('Never ask'), '!192.168.1.53,')
+    await click('Queue changes')
+    expect(queuedOps()).toEqual([
+      { op: 'set', path: [...PATH, 'recursion-exclude-address'], value: '!192.168.1.53', additive: true },
+      { op: 'set', path: [...PATH, 'dns64-prefix'], value: '64:ff9b::/96' },
+      { op: 'delete', path: [...PATH, 'options', 'ecs-ipv4-bits'] },
+    ])
+  })
+
+  it('says whether NAT64 translates the addresses of DNS64', async () => {
+    const forwarding = { ...SERVICE.dns.forwarding, 'dns64-prefix': '64:ff9b::/96' }
+    let nat64 = {}
+    server.use(
+      http.get('/api/config/tree', ({ request }) => {
+        const path = new URL(request.url).searchParams.get('path')
+        return HttpResponse.json({ data: path === 'service' ? { dns: { forwarding } } : path === 'nat64' ? nat64 : {} })
+      }),
+    )
+    const { unmount } = renderWithProviders(<DnsForwardingPage />)
+    expect(await screen.findByText(/^No active NAT64 rule has this prefix/)).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'NAT > NAT64' })).toHaveAttribute('href', '/nat/nat64')
+    unmount()
+
+    nat64 = { source: { rule: { '10': { source: { prefix: '64:ff9b:0::/96' } } } } }
+    renderWithProviders(<DnsForwardingPage />)
+    expect(await screen.findByText(/^The rule for the same prefix/)).toBeInTheDocument()
+  })
+
+  it('loads a zone from one source', async () => {
+    renderWithProviders(<DnsForwardingPage />)
+    await screen.findByText('corp.example.com')
+    await click('Zones to load completely')
+    await click('Add zone')
+    const zone = within(screen.getByRole('group', { name: 'zone 1' }))
+    await fill(zone.getByRole('textbox', { name: 'Domain' }), 'example.org')
+    await click('Queue changes')
+    expect(zone.getByText('Enter this or a DNS server.')).toBeInTheDocument()
+    await fill(zone.getByRole('textbox', { name: 'From a web address' }), 'https://example.org/zone')
+    await fill(zone.getByRole('textbox', { name: 'Or from a DNS server' }), '192.0.2.53')
+    expect(zone.getByText('Only one of both is possible.')).toBeInTheDocument()
+    await fill(zone.getByRole('textbox', { name: 'From a web address' }), '')
+    await userEvent.click(zone.getByRole('checkbox', { name: /^Load only when/ }))
+    await click('Queue changes')
+    expect(queuedOps()).toEqual([
+      { op: 'set', path: [...PATH, 'zone-cache', 'example.org', 'source', 'axfr'], value: '192.0.2.53' },
+      { op: 'set', path: [...PATH, 'zone-cache', 'example.org', 'options', 'refresh', 'on-reload'] },
+    ])
+  })
+
   it('shows how full the cache is', async () => {
     server.use(
       http.get('/api/service/dns/forwarding/status', () =>

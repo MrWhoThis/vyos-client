@@ -61,10 +61,12 @@ export function fieldOps<V extends object>(
     before: trimmed((before as Record<string, FieldValue>)[key]),
     after: trimmed((after as Record<string, FieldValue>)[key]),
   }))
-  const emptied = nodes.filter((node) => {
-    const inside = fields.filter(({ path }) => isBelow(path, node))
-    return inside.some((field) => !isEmpty(field.before)) && inside.every((field) => isEmpty(field.after))
-  })
+  const emptied = nodes
+    .filter((node) => {
+      const inside = fields.filter(({ path }) => isBelow(path, node))
+      return inside.some((field) => !isEmpty(field.before)) && inside.every((field) => isEmpty(field.after))
+    })
+    .filter((node, _, all) => !all.some((other) => other !== node && isBelow(node, other)))
 
   return [
     ...fields
@@ -74,7 +76,7 @@ export function fieldOps<V extends object>(
   ]
 }
 
-interface EntryOpsOptions<E, K extends keyof E> {
+export interface EntryOpsOptions<E, K extends keyof E> {
   /** The path of the list, without the entry's own name. */
   path: string[]
   /** The field with the entry's name or number. */

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { MASK_PLACEHOLDER, isMaskedPath, isSensitiveIdentifier, isSensitiveLeaf, isSensitivePath, maskValue } from './masking'
+import { carriesSecret, MASK_PLACEHOLDER, isMaskedPath, isSensitiveIdentifier, isSensitiveLeaf, isSensitivePath, maskValue } from './masking'
 
 describe('isSensitiveLeaf', () => {
   it('matches known sensitive leaf names, case-insensitively', () => {
@@ -38,6 +38,8 @@ it('masks leaves that are only secret below certain nodes', () => {
   const isMasked = (path: string) => isMaskedPath(path.split(' '))
   expect(isMasked('protocols nhrp tunnel tun0 authentication')).toBe(true)
   expect(isMasked('system config-management commit-archive location')).toBe(true)
+  expect(isMasked('interfaces openvpn vtun0 authentication username')).toBe(true)
+  expect(isMasked('interfaces pppoe pppoe0 authentication username')).toBe(false)
   expect(isMasked('protocols ospf area 0 authentication')).toBe(false)
   expect(isMasked('tunnel tun0 authentication')).toBe(false)
 })
@@ -87,6 +89,13 @@ describe('isMaskedPath', () => {
     expect(isMaskedPath(['container', 'name', 'web', 'environment', 'TZ', 'value'])).toBe(false)
   })
 
+  it('does not mask the texts of DNS records, which are public', () => {
+    const records = ['service', 'dns', 'forwarding', 'authoritative-domain', 'example.com', 'records']
+    expect(isMaskedPath([...records, 'txt', 'default._domainkey', 'value'])).toBe(false)
+    expect(isMaskedPath([...records, 'spf', 'auth', 'value'])).toBe(false)
+    expect(isMaskedPath(['container', 'name', 'web', 'environment', 'default._domainkey', 'value'])).toBe(true)
+  })
+
   it('only checks the immediate second-to-last segment, not any ancestor further up', () => {
     expect(isMaskedPath(['container', 'name', 'my-secret-app', 'environment', 'TZ', 'value'])).toBe(false)
   })
@@ -107,6 +116,23 @@ describe('maskValue', () => {
     expect(maskValue(['container', 'name', 'web', 'environment', 'DB_PASSWORD', 'value'], 'hunter2')).toBe(
       MASK_PLACEHOLDER,
     )
+  })
+
+  it.each([
+    ['scp://bob:hunt@er/2@192.0.2.1:22/dir', 'scp://••••••••@192.0.2.1:22/dir'],
+    ['git+https://token@example.com/a.git', 'git+https://••••••••@example.com/a.git'],
+    ['tftp://192.0.2.1/dir', 'tftp://192.0.2.1/dir'],
+    ['bob:hunter2@192.0.2.1', MASK_PLACEHOLDER],
+  ])('masks only the user name and password of %s', (url, masked) => {
+    expect(maskValue(['system', 'config-management', 'commit-archive', 'location'], url)).toBe(masked)
+  })
+
+  it('masks the login in the address of a remote firewall group', () => {
+    const path = ['firewall', 'group', 'remote-group', 'LIST', 'url']
+    expect(maskValue(path, 'https://bob:hunter2@example.com/a')).toBe('https://••••••••@example.com/a')
+    expect(carriesSecret({ path, value: 'https://bob:hunter2@example.com/a' })).toBe(true)
+    expect(carriesSecret({ path, value: 'https://example.com/a' })).toBe(false)
+    expect(carriesSecret({ path: ['firewall', 'global-options', 'geoip', 'maxmind-license-key'], value: 'x' })).toBe(true)
   })
 
   it('leaves a non-sensitive-looking environment variable value unchanged', () => {

@@ -26,8 +26,10 @@ specific operations or paths). A password manager's "generate password"
 feature, or `openssl rand -hex 32`, both work fine.
 
 If you don't already have a TLS certificate bound to `service https`,
-VyOS will auto-generate a self-signed one; that's fine for this guide, but
-see [security.md](security.md#tls) for production guidance.
+VyOS will auto-generate a self-signed one. That's fine here: the examples in
+step 3 set `VYOS_API_INSECURE_SKIP_VERIFY`, so that VyOS Client accepts it on
+the connection inside the router. Over a network, that isn't safe, see
+[security.md](security.md#the-connection-to-the-vyos-api).
 
 ## 2. (Optional) Choose how you'll log in
 
@@ -67,14 +69,16 @@ the container to be:
   (recommended default): simplest, guaranteed to reach the API regardless
   of `listen-address` restrictions.
 - **[Dedicated bridge network](../deploy/container-config-examples/bridge-networking.txt)**:
-  more isolated, with one extra prerequisite (the bridge gateway address
-  must be reachable by `service https`).
+  more isolated, with two extra prerequisites (the bridge gateway address
+  must be reachable by `service https`, and VyOS must track connections, see
+  the comments in the file).
 
 Copy the relevant file's commands into VyOS configure mode, filling in the
-placeholder (`<GENERATE-A-LONG-RANDOM-KEY>` must match what you set in
-step 1). If you opted into `AUTH_MODE=static` in step 2, also uncomment
-and fill in the `UI_ADMIN_USER`/`UI_ADMIN_PASSWORD_HASH` lines (the
-latter is the output of step 2). Then:
+placeholders (`<GENERATE-A-LONG-RANDOM-KEY>` must match what you set in
+step 1; use a different value for `SESSION_SECRET`). If you opted into
+`AUTH_MODE=static` in step 2, also uncomment and fill in the
+`UI_ADMIN_USER`/`UI_ADMIN_PASSWORD_HASH` lines (the latter is the output
+of step 2). Then:
 
 ```
 commit
@@ -111,36 +115,67 @@ the page of the entry, or its place in the Config Tree if it has none.
 Queued changes, passwords and keys are not found.
 
 **Dashboard** — VyOS version, uptime, CPU, memory, storage and the number of
-connections, live charts, and the physical and VLAN interfaces. "Needs
-attention" lists what is wrong, such as a container that isn't running or a VPN
-tunnel that is down, with links to it. It only appears if there is something.
+connections, live charts, and the physical and VLAN interfaces.
+
+If something is wrong, such as a container that isn't running or a VPN tunnel
+that is down, a red bar below every page says so. It opens to a list with links.
 
 **Network**
 
 - **Interfaces** — live state, the devices in the networks (neighbors), and
   the settings of Ethernet, bonding and bridge interfaces with their VLANs,
-  and VRFs.
-- **Protocols** — live routes, also of a VRF, static routes, BGP, OSPF and OSPFv3.
+  WireGuard, OpenVPN, PPPoE, and VRFs. For a new WireGuard device such as a phone, the app
+  creates the keys and shows the configuration once, as a QR code and a file.
+  It works after the commit, if the firewall lets the port in.
+  OpenVPN can be a server, a client or one side of a site-to-site tunnel. Add the
+  certificates under PKI first. A server has a table of its clients: who is
+  connected, fixed addresses and the networks behind them. VyOS creates the file for
+  a new client only on the command line.
+  A bridge works like a managed switch if you switch on "VLAN-aware": each member gets
+  its untagged and tagged VLANs. The addresses of the bridge itself are in VLAN 1, so
+  at least one member has to carry it. Otherwise you can't reach them anymore.
+  For the internet connection, choose `dhcp` as the address of a port or VLAN, or
+  add a PPPoE connection. Both can ask the provider for IPv6 addresses and give
+  each of your networks a part of them.
+  **More** lists the types that are needed less often: tunnels without encryption
+  (GRE, IPIP, 6in4 from a tunnel broker and others), VTI for IPsec, dummy and
+  loopback. After you have added the tunnel of a broker, add the static route
+  `::/0` through it.
+- **Protocols** — live routes, also of a VRF, static routes, also in other
+  routing tables, BGP, OSPF and OSPFv3.
 - **Load Balancing** — WAN spreads outgoing traffic over several uplinks,
   HAProxy spreads incoming requests over several servers.
-- **QoS** — policies, the interfaces that use them, and match groups.
-- **High Availability** — VRRP and conntrack-sync.
+- **QoS** — policies, the interfaces that use them, and match groups. Shows how
+  much each class of a Shaper or CAKE policy sends and drops.
+- **High Availability** — VRRP, virtual servers and conntrack-sync.
 
 **Security**
 
 - **Firewall** — zones with a table of the traffic between them, rulesets
   whose rules you can move, groups with what uses them, and global options.
-  A button shows the addresses in dynamic groups.
+  A default ruleset in a zone saves you one for each pair of zones.
+  A rule can match the connection state, interfaces, addresses, limits, times
+  and much more: the list shows everything it matches.
+  Rules can also match countries. A database on the router knows their addresses:
+  Global Options shows from when it is and where VyOS gets it from.
+  Besides fixed groups, there are remote groups, which VyOS loads from a web
+  server, such as a block list, and dynamic groups, which rules fill, for example to
+  block whoever tries a closed port. A button shows who is in them.
 - **NAT** — source, destination and static rules. A button shows the hits of
-  source and destination rules, and of those in rulesets. Translations lists on
-  request the connections that the router translates now, by kind, address,
-  port and protocol, with their traffic if
+  source and destination rules, and of those in rulesets. A rule can spread
+  connections over several servers or addresses, and match domain names and groups
+  of interfaces and devices. NAT66 has the same
+  rules for IPv6, which normally needs none. NAT64 lets devices that only have
+  IPv6 reach IPv4 servers, together with DNS64 of DNS forwarding.
+  Translations lists on request the connections that the router translates now, by
+  kind, address, port and protocol, with their traffic if
   `system conntrack flow-accounting` is set.
 - **VPN** — IPsec (crypto groups, site-to-site, remote access, settings),
   L2TP, PPTP, SSTP and OpenConnect. Certificates and keys come from PKI,
   also those that are only queued yet. Shows which tunnels are up and who is
-  connected.
-- **Policy** — prefix lists, other lists, route maps and local routes.
+  connected, also for WireGuard and OpenVPN.
+- **Policy** — prefix lists, other lists, route maps, local routes and policy
+  routes, which send some devices through a VPN or a second line.
 - **PKI** — certificate authorities, certificates (also requested with
   ACME), key material and defaults. It stores certificates and keys that you
   already have, and doesn't generate any.
@@ -150,8 +185,14 @@ tunnel that is down, with links to it. It only appears if there is something.
 - **Service** — a list of all services that shows which are on, off or
   paused, with a page for each. The DHCP and DHCPv6 servers also show their
   leases and how full each network is. You can make DHCP leases static.
+  Networks, subnets, ranges and single devices can have settings for network
+  boot, static routes, UniFi and more, and client classes give some devices
+  other settings than the rest.
   NTP shows whether the clock is in sync, Dynamic DNS the last result for each
   host name, DNS forwarding how full its cache is, and LLDP the neighbors.
+  Under DNS forwarding > Own records you give devices names, such as
+  `nas.home.example.com`. The router then answers for the whole domain: names
+  without a record don't exist for your devices, even if they do on the internet.
   SSH shows the fingerprints of the router and the addresses it blocks.
   Be careful with the HTTPS API: this app needs it, so use Safe apply for
   changes to it.
@@ -166,7 +207,12 @@ tunnel that is down, with links to it. It only appears if there is something.
   (Backup), Power with "Save now" and "Rollback", Images of VyOS itself with a button to check for updates, and
   Upgrades of this app. The Upgrades page only
   exists if it is switched on, see
-  [configuration-reference.md](configuration-reference.md).
+  [configuration-reference.md](configuration-reference.md). **More** lists what
+  is needed less often: scheduled tasks, a copy of the configuration on a
+  server after each commit, login banners and operators, RADIUS and TACACS+,
+  and system options such as a proxy and kernel parameters. One-time codes are
+  set up for each user under Users. SSH and the console ask for them, this app
+  doesn't.
 - **Diagnostics** — ping, traceroute, the connections of an address, also
   behind NAT, and the processes with the most memory. Ping needs VyOS 2026.11
   or newer.
@@ -237,10 +283,15 @@ the history afterwards. VyOS accepts files of up to 1 MB by default.
   `service https api keys`. Check `show configuration commands | match "api keys"`.
 - **"unable to verify credentials right now, try again shortly" at
   login** (only in the default `AUTH_MODE=vyos-users` mode) — the
-  backend reached its own HTTP listener but couldn't reach VyOS's API
-  to check your password, distinct from actually getting the password
-  wrong. Check the same things as "Container can't reach the API at
-  all" below.
+  backend couldn't ask VyOS's API to check your password, distinct from
+  actually getting the password wrong. If the log of the container says
+  `failed to verify certificate`, VyOS has its self-signed certificate and
+  `VYOS_API_INSECURE_SKIP_VERIFY` isn't set. If `VYOS_API_URL` points at
+  the router the container runs on, set it, then `commit` and `save`:
+  `set container name vyos-client environment VYOS_API_INSECURE_SKIP_VERIFY value 'true'`.
+  Otherwise see [security.md](security.md#the-connection-to-the-vyos-api).
+  For other errors, check the same things as "Container can't reach the API
+  at all" below.
 - **Login works with `AUTH_MODE=static` but not with a real VyOS user's
   password** — confirm the account isn't disabled (`system login user
   <name> disable`) and has a password set at all (`encrypted-password`
@@ -252,9 +303,10 @@ the history afterwards. VyOS accepts files of up to 1 MB by default.
   `curl -k https://127.0.0.1/info`, unauthenticated). With bridge
   networking, verify the gateway address is reachable and not excluded by
   a `listen-address` restriction.
-- **TLS certificate warnings** — expected with the auto-generated
-  self-signed cert; mount a real one via `TLS_CERT_FILE`/`TLS_KEY_FILE`
-  (see [configuration-reference.md](configuration-reference.md)).
+- **TLS certificate warnings** — expected with the self-signed
+  certificate. If they come back after every restart, set `SESSION_SECRET`
+  to the output of `openssl rand -hex 32`. To avoid them, add a real
+  certificate to the PKI of VyOS (see [security.md](security.md#tls)).
 - **Logs** — `show container log vyos-client`. The backend logs
   structured JSON to stdout; it never logs request bodies (so login
   passwords and commit payloads aren't logged), but does log VyOS API

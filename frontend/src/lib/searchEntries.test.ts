@@ -24,11 +24,29 @@ const CONFIG = {
       eth1: { address: '192.168.1.1/24', description: 'LAN', vif: { '50': { description: 'Guests' } } },
       eth2: { 'vif-s': { '7': { 'vif-c': { '8': {} } } } },
     },
-    wireguard: { wg0: { description: 'Road warriors', mtu: '1420', peer: { phone: { 'allowed-ips': '10.9.0.2/32' } } } },
+    macsec: {
+      macsec0: {
+        description: 'Road warriors',
+        mtu: '1420',
+        security: { static: { peer: { phone: { mac: '02:00:00:00:00:42' } } } },
+      },
+    },
+    pppoe: { pppoe0: { description: 'Fiber', authentication: { username: 'customer', password: 'hidden-one' } } },
+    wireguard: { wg0: { peer: { tablet: { 'allowed-ips': '10.9.0.7/32' } } } },
   },
   nat: { destination: { rule: { '10': { description: 'Web server', translation: { address: '192.168.1.10' } } } } },
+  nat66: {
+    source: { rule: { '20': { description: 'Guests v6', translation: { address: '2001:db8:90::/64' } } } },
+    destination: { rule: { '30': { description: 'Mail v6' } } },
+  },
+  nat64: { source: { rule: { '40': { description: 'Phones', translation: { pool: { '1': { address: '203.0.113.64' } } } } } } },
   service: {
     'dhcp-server': {
+      'listen-address': '192.0.2.78',
+      'client-class': { UEFI: { option: { 'bootfile-server': '192.0.2.79' } } },
+      'dynamic-dns-update': {
+        'forward-domain': { 'lan.example.com.': { 'dns-server': { '1': { address: '192.0.2.80' } } } },
+      },
       'shared-network-name': {
         'my LAN': {
           subnet: { '192.168.1.0/24': { 'static-mapping': { nas: { mac: '02:00:00:12:34:57', 'ip-address': '192.168.1.10' } } } },
@@ -39,18 +57,27 @@ const CONFIG = {
   },
   vpn: { ipsec: { 'site-to-site': { peer: { BRANCH: { 'remote-address': 'vpn.example.org' } } } } },
   protocols: {
-    static: { route: { '10.20.0.0/16': { 'next-hop': { '192.168.2.20': {} } } } },
+    static: {
+      route: { '10.20.0.0/16': { 'next-hop': { '192.168.2.20': {} } } },
+      table: { '100': { description: 'Second line', route: { '10.99.0.0/16': { 'next-hop': { '192.0.2.88': {} } } } } },
+    },
     bgp: { neighbor: { '203.0.113.1': { description: 'Provider' } } },
     ospf: { area: { '0': { network: ['192.168.2.0/24'] } }, neighbor: { '192.0.2.9': { priority: '1' } } },
   },
   container: { name: { web: { image: 'nginx' } } },
   pki: { certificate: { 'my cert': { certificate: 'MIIB' } } },
-  policy: { 'prefix-list': { OWN: { rule: { '10': { prefix: '198.51.100.0/24' } } } } },
+  policy: {
+    'prefix-list': { OWN: { rule: { '10': { prefix: '198.51.100.0/24' } } } },
+    route: { LAN: { rule: { '20': { description: 'TV over VPN', source: { address: '192.168.1.44' } } } } },
+    route6: { LAN6: { rule: { '30': {} } } },
+  },
   system: {
     'host-name': 'edge',
     'name-server': ['192.0.2.53'],
-    login: { user: { anna: { 'full-name': 'Anna Example' } } },
+    login: { user: { anna: { 'full-name': 'Anna Example' } }, radius: { server: { '192.0.2.99': {} } } },
+    'task-scheduler': { task: { nightly: {} } },
     option: { 'keyboard-layout': 'de' },
+    conntrack: { 'table-size': '1000' },
   },
 }
 
@@ -74,10 +101,21 @@ describe('searchEntries', () => {
     ['eth1.50', 'Interfaces: VLAN eth1.50 -> /interfaces/ethernet'],
     ['guests', 'Interfaces: VLAN eth1.50 -> /interfaces/ethernet'],
     ['web server', 'NAT: Destination rule 10 -> /nat/destination'],
+    ['2001:db8:90::', 'NAT: NAT66 source rule 20 -> /nat/nat66'],
+    ['mail v6', 'NAT: NAT66 destination rule 30 -> /nat/nat66'],
+    ['203.0.113.64', 'NAT: NAT64 rule 40 -> /nat/nat64'],
     ['nas', 'DHCP server: my LAN reservation nas -> /service/dhcp-server/networks/my%20LAN'],
     ['02:00:00:12:34:57', 'DHCP server: my LAN reservation nas -> /service/dhcp-server/networks/my%20LAN'],
     ['192.168.1.0/24', 'DHCP server: Network my LAN -> /service/dhcp-server/networks/my%20LAN'],
+    ['192.0.2.99', 'System: Login RADIUS server 192.0.2.99 -> /system/more/remote-login'],
+    ['nightly', 'System: Scheduled task nightly -> /system/more/tasks'],
+    ['192.0.2.78', 'DHCP server: Settings -> /service/dhcp-server/networks'],
+    ['uefi', 'DHCP server: Client class UEFI -> /service/dhcp-server/classes'],
+    ['192.0.2.80', 'DHCP server: DNS zone lan.example.com. -> /service/dhcp-server/dns-updates'],
     ['192.0.2.77', 'Monitoring: Zabbix agent -> /service/monitoring#zabbix-agent'],
+    ['tablet', 'Interfaces: WireGuard peer tablet of wg0 -> /interfaces/wireguard'],
+    ['pppoe0', 'Interfaces: PPPoE pppoe0 -> /interfaces/pppoe'],
+    ['fiber', 'Interfaces: PPPoE pppoe0 -> /interfaces/pppoe'],
     ['branch', 'VPN: IPsec peer BRANCH -> /vpn/ipsec-site-to-site/BRANCH'],
     ['vpn.example.org', 'VPN: IPsec peer BRANCH -> /vpn/ipsec-site-to-site/BRANCH'],
     ['10.20.0.0', 'Protocols: Static route 10.20.0.0/16 -> /protocols/static'],
@@ -87,6 +125,12 @@ describe('searchEntries', () => {
     ['web container', 'Container: Container web -> /container/containers/web'],
     ['my cert', 'PKI: Certificate my cert -> /pki/certificates'],
     ['198.51.100.0/24', 'Policy: Prefix list OWN rule 10 -> /policy/prefix-lists'],
+    ['second line', 'Protocols: Routing table 100 -> /protocols/static/100'],
+    ['10.99.0.0', 'Protocols: Table 100 route 10.99.0.0/16 -> /protocols/static/100'],
+    ['192.0.2.88', 'Protocols: Table 100 route 10.99.0.0/16 -> /protocols/static/100'],
+    ['tv over', 'Policy: IPv4 policy route LAN rule 20 -> /policy/routes/ipv4/LAN'],
+    ['192.168.1.44', 'Policy: IPv4 policy route LAN rule 20 -> /policy/routes/ipv4/LAN'],
+    ['lan6 rule 30', 'Policy: IPv6 policy route LAN6 rule 30 -> /policy/routes/ipv6/LAN6'],
     ['anna', 'System: User anna -> /system/users'],
     ['edge', 'System: Host name -> /system/general'],
     ['192.0.2.53', 'System: DNS servers -> /system/general'],
@@ -97,21 +141,21 @@ describe('searchEntries', () => {
   it.each([
     ['early drop', 'Config Tree: firewall ipv4 prerouting raw rule 5'],
     ['eth2.7.8', 'Config Tree: VLAN eth2.7.8'],
-    ['wireguard', 'Config Tree: interfaces wireguard'],
-    ['wg0', 'Config Tree: interfaces wireguard wg0'],
-    ['road warriors', 'Config Tree: interfaces wireguard wg0'],
-    ['mtu wg0', 'Config Tree: interfaces wireguard wg0'],
-    ['10.9.0.2', 'Config Tree: interfaces wireguard wg0 peer phone'],
+    ['macsec', 'Config Tree: interfaces macsec'],
+    ['macsec0', 'Config Tree: interfaces macsec macsec0'],
+    ['road warriors', 'Config Tree: interfaces macsec macsec0'],
+    ['mtu macsec0', 'Config Tree: interfaces macsec macsec0'],
+    ['02:00:00:00:00:42', 'Config Tree: interfaces macsec macsec0 security static peer phone'],
     ['192.0.2.9', 'Config Tree: protocols ospf neighbor 192.0.2.9'],
-    ['keyboard-layout', 'Config Tree: system option'],
+    ['table-size', 'Config Tree: system conntrack'],
   ])('finds "%s", which has no page, in the Config Tree', (query, expected) => {
     expect(first(query)?.split(' -> ')[0]).toBe(expected)
   })
 
   it('opens the Config Tree at the path', () => {
-    const { to } = searchEntries({ interfaces: { wireguard: { 'a/b %': {} } } }).at(-1)!
+    const { to } = searchEntries({ interfaces: { macsec: { 'a/b %': {} } } }).at(-1)!
     expect(to).toMatch(/^\/config-tree\/tree#/)
-    expect(treePath(to.slice(to.indexOf('#')))).toEqual(['interfaces', 'wireguard', 'a/b %'])
+    expect(treePath(to.slice(to.indexOf('#')))).toEqual(['interfaces', 'macsec', 'a/b %'])
   })
 
   it.each([undefined, null, {}, [], 'text'])('finds nothing in %j', (config) => {
@@ -128,6 +172,7 @@ describe('searchEntries', () => {
           v3: { user: { zabbix: { auth: { 'plaintext-password': value } } } },
         },
         dns: { dynamic: { name: { home: { password: value } } } },
+        'dhcp-server': { 'dynamic-dns-update': { 'tsig-key': { updates: { secret: value } } } },
       },
       interfaces: { wireguard: { wg0: { 'private-key': value, peer: { a: { 'preshared-key': value } } } } },
       vpn: { ipsec: { authentication: { psk: { office: { id: '192.0.2.8', secret: value } } } } },
@@ -148,4 +193,18 @@ describe('searchEntries', () => {
       expect(first('secret-community', config)).toBeUndefined()
     }
   })
+})
+
+it('finds a DNS record by its full name and its address', () => {
+  const records = { a: { nas: { address: '192.0.2.10' } }, cname: { www: { target: 'nas.example.com' } } }
+  const config = { service: { dns: { forwarding: { 'authoritative-domain': { 'example.com': { records } } } } } }
+  const index = searchIndex(searchEntries(config))
+  for (const query of ['nas.example.com', '192.0.2.10']) {
+    expect(search(index, query)[0].results[0]).toMatchObject({
+      group: 'DNS forwarding',
+      title: 'A record nas.example.com',
+      to: '/service/dns-forwarding/records/example.com',
+    })
+  }
+  expect(search(index, 'www')[0].results[0].title).toBe('CNAME record www.example.com')
 })

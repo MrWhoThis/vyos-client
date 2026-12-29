@@ -1,8 +1,10 @@
 import {
   BASE_CHAINS,
+  FAMILY_LABELS,
   FIREWALL_FAMILIES,
   GROUP_MEMBER_LEAF,
   GROUP_TYPES,
+  isDynamicType,
   type BaseChain,
   type FirewallFamily,
   type FirewallGroup,
@@ -10,10 +12,13 @@ import {
   type FirewallRule,
   type FirewallRuleset,
   type FirewallZone,
+  type ZoneWithin,
   type GroupType,
+  type MatchFormValues,
   type RulesetNames,
 } from './firewallTypes'
-import { isRecord, asString, asArray, child, entriesOf, hasOtherKeys, isFlagPresent } from './configTree'
+import { readFields, type FieldPaths } from './configOps'
+import { isRecord, asString, asArray, child, entriesOf, isFlagPresent } from './configTree'
 
 // --- zones ---------------------------------------------------------------
 
@@ -21,6 +26,15 @@ const parseRulesetNames = (raw: unknown): RulesetNames => ({
   name: asString(child(raw, 'name')) ?? '',
   ipv6Name: asString(child(raw, 'ipv6-name')) ?? '',
 })
+
+function parseWithin(raw: unknown): ZoneWithin {
+  const rulesets = child(raw, 'firewall')
+  const action = child(raw, 'action')
+  return {
+    filter: action === 'accept' || action === 'drop' ? action : rulesets ? 'ruleset' : '',
+    ...parseRulesetNames(rulesets),
+  }
+}
 
 export function parseZones(firewall: unknown): FirewallZone[] {
   return entriesOf(child(firewall, 'zone')).map(([name, raw]) => {
@@ -36,6 +50,7 @@ export function parseZones(firewall: unknown): FirewallZone[] {
       defaultAction: asString(child(raw, 'default-action')) ?? '',
       defaultLog: isFlagPresent(raw, 'default-log'),
       defaultRulesets: parseRulesetNames(child(raw, 'default-firewall')),
+      within: parseWithin(child(raw, 'intra-zone-filtering')),
       from: entriesOf(child(raw, 'from')).map(([zone, source]) => ({
         zone,
         ...parseRulesetNames(child(source, 'firewall')),
@@ -57,38 +72,44 @@ export function zonePath(name: string, ...rest: string[]): string[] {
 
 export function parseGroups(firewall: unknown): FirewallGroup[] {
   return GROUP_TYPES.flatMap((type) =>
-    entriesOf(child(child(firewall, 'group'), type)).map(([name, raw]) => ({
+    entriesOf(groupNodes(type).reduce(child, child(firewall, 'group'))).map(([name, raw]) => ({
       type,
       name,
       description: asString(child(raw, 'description')) ?? '',
-      members: asArray(child(raw, GROUP_MEMBER_LEAF[type])),
+      members: asArray(child(raw, GROUP_MEMBER_LEAF[type] ?? '')),
       includes: asArray(child(raw, 'include')),
+      url: asString(child(raw, 'url')) ?? '',
+      interval: asString(child(raw, 'interval')) ?? '',
     })),
   )
 }
 
-/** The groups that rules fill. They have no members in the configuration. */
-export function dynamicGroupNames(firewall: unknown): string[] {
-  return entriesOf(child(child(firewall, 'group'), 'dynamic-group')).flatMap(([, groups]) =>
-    entriesOf(groups).map(([name]) => name),
-  )
-}
+const groupNodes = (type: GroupType) =>
+  isDynamicType(type) ? ['dynamic-group', type.replace('dynamic-', '')] : [type]
 
 export function groupPath(type: GroupType, name: string, ...rest: string[]): string[] {
-  return ['firewall', 'group', type, name, ...rest]
+  return ['firewall', 'group', ...groupNodes(type), name, ...rest]
 }
 
 // --- rulesets / rules ------------------------------------------------------
 
+/** Where rules are: in a ruleset of the firewall, or in a policy route. */
 export interface RulesetRef {
   id: string
-  kind: 'base' | 'custom'
+  kind: 'base' | 'custom' | 'policy'
   family: FirewallFamily
 }
+
+/** What to call it, such as "IPv4 ruleset input". */
+export const rulesetTitle = ({ id, kind, family }: RulesetRef) =>
+  `${FAMILY_LABELS[family]} ${kind === 'policy' ? 'policy route' : 'ruleset'} ${id}`
 
 /** Builds the VyOS path prefix for a ruleset (everything up to, but
  * not including, its own fields like default-action or rule/<N>). */
 export function rulesetPath(ref: RulesetRef, ...rest: string[]): string[] {
+  if (ref.kind === 'policy') {
+    return ['policy', ref.family === 'ipv6' ? 'route6' : 'route', ref.id, ...rest]
+  }
   if (ref.kind === 'base') {
     return ['firewall', ref.family, ref.id, 'filter', ...rest]
   }
@@ -99,65 +120,74 @@ export function rulePath(ref: RulesetRef, ruleNumber: string, ...rest: string[])
   return rulesetPath(ref, 'rule', ruleNumber, ...rest)
 }
 
-/** The actions the rule form offers. A rule can have others. */
-export const RULE_ACTIONS = [
-  'accept',
-  'drop',
-  'reject',
-  'continue',
-  'jump',
-  'queue',
-  'return',
-  'synproxy',
-]
-
-const MATCH_GROUPS = ['address-group', 'network-group', 'port-group', 'mac-group', 'domain-group']
-
-function parseMatch(raw: unknown): FirewallMatch {
-  const groupRoot = child(raw, 'group')
-  return {
-    address: asString(child(raw, 'address')),
-    port: asString(child(raw, 'port')),
-    macAddress: asString(child(raw, 'mac-address')),
-    addressGroup: asString(child(groupRoot, 'address-group')),
-    networkGroup: asString(child(groupRoot, 'network-group')),
-    portGroup: asString(child(groupRoot, 'port-group')),
-    macGroup: asString(child(groupRoot, 'mac-group')),
-    domainGroup: asString(child(groupRoot, 'domain-group')),
-    other: hasOtherKeys(raw, ['address', 'port', 'mac-address', 'group']) || hasOtherKeys(groupRoot, MATCH_GROUPS),
-  }
+export const BLANK_MATCH: MatchFormValues = {
+  address: '',
+  addressMask: '',
+  fqdn: '',
+  port: '',
+  macAddress: '',
+  macAddressMask: '',
+  addressGroup: '',
+  networkGroup: '',
+  domainGroup: '',
+  portGroup: '',
+  macGroup: '',
+  remoteGroup: '',
+  dynamicGroup: '',
+  countries: [],
+  asNumbers: [],
+  geoipInverse: false,
 }
 
-/** VyOS's ICMP-matching node is named differently depending on family
- * - `icmp` under `firewall ipv4 ...`, `icmpv6` under `firewall ipv6
- * ...` - confirmed against VyOS's own docs (see firewallTypes.ts's
- * FirewallFamily doc comment). The only family-specific difference at
- * the rule-match level; every other field (including group-reference
- * leaf names like `address-group`/`port-group`) is identical between
- * the two trees. */
-export function icmpNodeName(family: FirewallFamily): string {
-  return family === 'ipv6' ? 'icmpv6' : 'icmp'
+export const MATCH_PATHS: FieldPaths<MatchFormValues> = {
+  address: ['address'],
+  addressMask: ['address-mask'],
+  fqdn: ['fqdn'],
+  port: ['port'],
+  macAddress: ['mac-address'],
+  macAddressMask: ['mac-address-mask'],
+  addressGroup: ['group', 'address-group'],
+  networkGroup: ['group', 'network-group'],
+  domainGroup: ['group', 'domain-group'],
+  portGroup: ['group', 'port-group'],
+  macGroup: ['group', 'mac-group'],
+  remoteGroup: ['group', 'remote-group'],
+  dynamicGroup: ['group', 'dynamic-address-group'],
+  countries: ['geoip', 'country-code'],
+  asNumbers: ['geoip', 'asn'],
+  geoipInverse: ['geoip', 'inverse-match'],
 }
+
+/** Whether `node` has options besides those at `paths`. */
+export function hasOtherOptions(node: unknown, paths: string[][]): boolean {
+  if (!isRecord(node)) return false
+  return Object.entries(node).some(([key, value]) => {
+    const known = paths.filter(([first]) => first === key)
+    const below = known.filter((path) => path.length > 1).map((path) => path.slice(1))
+    return known.length === 0 || (below.length > 0 && hasOtherOptions(value, below))
+  })
+}
+
+/** The source or destination of a rule. */
+export const parseMatch = (raw: unknown): FirewallMatch => ({
+  ...readFields(raw, BLANK_MATCH, MATCH_PATHS),
+  other: hasOtherOptions(raw, Object.values(MATCH_PATHS)),
+})
 
 function parseRule(family: FirewallFamily, number: string, raw: unknown): FirewallRule {
   return {
+    family,
     number,
     action: asString(child(raw, 'action')),
     jumpTarget: asString(child(raw, 'jump-target')),
     protocol: asString(child(raw, 'protocol')),
     description: asString(child(raw, 'description')),
     disabled: isFlagPresent(raw, 'disable'),
-    log: isFlagPresent(raw, 'log'),
-    source: parseMatch(child(raw, 'source')),
-    destination: parseMatch(child(raw, 'destination')),
-    inboundInterface: asString(child(child(raw, 'inbound-interface'), 'name')),
-    outboundInterface: asString(child(child(raw, 'outbound-interface'), 'name')),
-    icmpTypeName: asString(child(child(raw, icmpNodeName(family)), 'type-name')),
     raw,
   }
 }
 
-function parseRules(family: FirewallFamily, raw: unknown): FirewallRule[] {
+export function parseRules(family: FirewallFamily, raw: unknown): FirewallRule[] {
   const ruleRoot = child(raw, 'rule')
   if (!isRecord(ruleRoot)) return []
   return Object.entries(ruleRoot)
@@ -187,6 +217,8 @@ export function parseRulesets(firewall: unknown, allBaseChains = false): Firewal
         kind: 'base',
         family,
         defaultAction: asString(child(filterRoot, 'default-action')),
+        defaultLog: isFlagPresent(filterRoot, 'default-log'),
+        disableConntrack: isFlagPresent(filterRoot, 'disable-conntrack'),
         description: asString(child(filterRoot, 'description')),
         rules: parseRules(family, filterRoot),
       })
@@ -201,6 +233,8 @@ export function parseRulesets(firewall: unknown, allBaseChains = false): Firewal
           family,
           defaultAction: asString(child(raw, 'default-action')),
           defaultJumpTarget: asString(child(raw, 'default-jump-target')),
+          defaultLog: isFlagPresent(raw, 'default-log'),
+          disableConntrack: false,
           description: asString(child(raw, 'description')),
           rules: parseRules(family, raw),
         })

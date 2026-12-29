@@ -12,6 +12,7 @@ import (
 	"github.com/walnuss0815/vyos-client/backend/internal/auth"
 	"github.com/walnuss0815/vyos-client/backend/internal/imageupdate"
 	"github.com/walnuss0815/vyos-client/backend/internal/selfupgrade"
+	"github.com/walnuss0815/vyos-client/backend/internal/servercert"
 	"github.com/walnuss0815/vyos-client/backend/internal/vyos"
 )
 
@@ -64,6 +65,8 @@ type Server struct {
 	// selfupgrade.Client.ListReleases) is actually shared across
 	// requests.
 	SelfUpgradeGitHub *selfupgrade.Client
+	// Certificate is the one of the app's own listener, nil without TLS.
+	Certificate *servercert.Source
 	// SelfUpgradeGHCRHost overrides the registry host
 	// selfUpgradeImageExists checks for a release's image (normally
 	// always the real "ghcr.io") - empty (the always-true production
@@ -165,6 +168,9 @@ func (s *Server) Routes() http.Handler {
 	mux.Handle("GET /api/interfaces", authed(s.handleInterfaces))
 	mux.Handle("GET /api/interfaces/link", authed(s.handleInterfaceLinks))
 	mux.Handle("GET /api/interfaces/{name}/link-changes", authed(s.handleLinkChanges))
+	mux.Handle("GET /api/interfaces/{name}/card", authed(s.handleEthernetCard))
+	mux.Handle("GET /api/interfaces/wireguard", authed(s.handleWireGuard))
+	mux.Handle("GET /api/interfaces/openvpn", authed(s.handleOpenVPN))
 	mux.Handle("GET /api/bridges/macs", authed(s.handleBridgeMACs))
 	mux.Handle("GET /api/routes", authed(s.handleRoutes))
 	mux.Handle("GET /api/protocols/bgp/neighbors", authed(s.handleBGPNeighbors))
@@ -189,8 +195,11 @@ func (s *Server) Routes() http.Handler {
 
 	mux.Handle("GET /api/firewall/hits", authed(s.handleFirewallHits))
 	mux.Handle("GET /api/firewall/dynamic-groups/members", authed(s.handleDynamicGroupMembers))
-	mux.Handle("GET /api/nat/source/hits", authed(s.handleNATHits("source")))
-	mux.Handle("GET /api/nat/destination/hits", authed(s.handleNATHits("destination")))
+	mux.Handle("GET /api/firewall/geoip-database", authed(s.handleGeoIPDatabase))
+	mux.Handle("GET /api/nat/source/hits", authed(s.handleNATHits("nat", "source")))
+	mux.Handle("GET /api/nat/destination/hits", authed(s.handleNATHits("nat", "destination")))
+	mux.Handle("GET /api/nat66/source/hits", authed(s.handleNATHits("nat66", "source")))
+	mux.Handle("GET /api/nat66/destination/hits", authed(s.handleNATHits("nat66", "destination")))
 	mux.Handle("POST /api/nat/translations", authed(s.handleNATTranslations))
 
 	mux.Handle("GET /api/container/states", authed(s.handleContainerStates))
@@ -209,6 +218,7 @@ func (s *Server) Routes() http.Handler {
 	mux.Handle("GET /api/high-availability/conntrack-sync/status", authed(s.handleConntrackSyncStatus))
 
 	mux.Handle("GET /api/qos/shaper-status", authed(s.handleQosShaperStatus))
+	mux.Handle("GET /api/qos/cake-status", authed(s.handleQosCakeStatus))
 
 	mux.Handle("GET /api/pki/expiry", authed(s.handlePKIExpiry))
 

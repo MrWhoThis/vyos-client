@@ -2,10 +2,12 @@ import type { ComponentType } from 'react'
 import { Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import AreaLayout from './components/AreaLayout'
 import Layout from './components/Layout'
+import MoreLayout from './components/MoreLayout'
 import ProtectedRoute from './components/ProtectedRoute'
 import { useApplyTheme } from './hooks/useApplyTheme'
 import { lazyPage } from './lib/lazyPage'
 import ConfigTreeLayout from './pages/configtree/ConfigTreeLayout'
+import { MORE_PAGES } from './pages/areaTabs'
 import ContainerLayout from './pages/container/ContainerLayout'
 // Not a lazyPage: after signing in, it would appear 0.3 seconds later,
 // because React shows a "Loading…" for at least that long.
@@ -46,21 +48,32 @@ const RulesetsPage = lazyPage(() => import('./pages/firewall/RulesetsPage'))
 const ZonesPage = lazyPage(() => import('./pages/firewall/ZonesPage'))
 const BondingPage = lazyPage(() => import('./pages/interfaces/BondingPage'))
 const BridgePage = lazyPage(() => import('./pages/interfaces/BridgePage'))
+const DummyPage = lazyPage(() => import('./pages/interfaces/DummyPage'))
 const EthernetPage = lazyPage(() => import('./pages/interfaces/EthernetPage'))
 const LiveStatePage = lazyPage(() => import('./pages/interfaces/LiveStatePage'))
+const LoopbackPage = lazyPage(() => import('./pages/interfaces/LoopbackPage'))
+const InterfacesMorePage = lazyPage(() => import('./pages/interfaces/MorePage'))
 const NeighborsPage = lazyPage(() => import('./pages/interfaces/NeighborsPage'))
+const PppoePage = lazyPage(() => import('./pages/interfaces/PppoePage'))
+const TunnelsPage = lazyPage(() => import('./pages/interfaces/TunnelsPage'))
 const VrfPage = lazyPage(() => import('./pages/interfaces/VrfPage'))
+const VtiPage = lazyPage(() => import('./pages/interfaces/VtiPage'))
+const OpenvpnPage = lazyPage(() => import('./pages/interfaces/OpenvpnPage'))
+const WireguardPage = lazyPage(() => import('./pages/interfaces/WireguardPage'))
 const LogsPage = lazyPage(() => import('./pages/LogsPage'))
 const FilesPage = lazyPage(() => import('./pages/FilesPage'))
 const DestinationRulesPage = lazyPage(() => import('./pages/nat/DestinationRulesPage'))
 const SourceRulesPage = lazyPage(() => import('./pages/nat/SourceRulesPage'))
 const StaticRulesPage = lazyPage(() => import('./pages/nat/StaticRulesPage'))
+const Nat66Page = lazyPage(() => import('./pages/nat/Nat66Page'))
+const Nat64Page = lazyPage(() => import('./pages/nat/Nat64Page'))
 const TranslationsPage = lazyPage(() => import('./pages/nat/TranslationsPage'))
 const WanPage = lazyPage(() => import('./pages/loadbalancing/WanPage'))
 const HaproxyPage = lazyPage(() => import('./pages/loadbalancing/HaproxyPage'))
 const HaproxyBackendPage = lazyPage(() => import('./pages/loadbalancing/HaproxyBackendPage'))
 const HaproxyServicePage = lazyPage(() => import('./pages/loadbalancing/HaproxyServicePage'))
 const VrrpPage = lazyPage(() => import('./pages/highavailability/VrrpPage'))
+const VirtualServersPage = lazyPage(() => import('./pages/highavailability/VirtualServersPage'))
 const ConntrackSyncPage = lazyPage(() => import('./pages/highavailability/ConntrackSyncPage'))
 const PoliciesPage = lazyPage(() => import('./pages/qos/PoliciesPage'))
 const PolicyPage = lazyPage(() => import('./pages/qos/PolicyPage'))
@@ -69,6 +82,8 @@ const MatchGroupsPage = lazyPage(() => import('./pages/qos/MatchGroupsPage'))
 const ListsPage = lazyPage(() => import('./pages/policy/ListsPage'))
 const LocalRoutePage = lazyPage(() => import('./pages/policy/LocalRoutePage'))
 const PrefixListsPage = lazyPage(() => import('./pages/policy/PrefixListsPage'))
+const PolicyRoutePage = lazyPage(() => import('./pages/policy/PolicyRoutePage'))
+const PolicyRoutesPage = lazyPage(() => import('./pages/policy/PolicyRoutesPage'))
 const RouteMapsPage = lazyPage(() => import('./pages/policy/RouteMapsPage'))
 const CAsPage = lazyPage(() => import('./pages/pki/CAsPage'))
 const CertificatesPage = lazyPage(() => import('./pages/pki/CertificatesPage'))
@@ -81,6 +96,8 @@ const OSPFv3Page = lazyPage(() => import('./pages/routing/OSPFv3Page'))
 const StaticRoutesPage = lazyPage(() => import('./pages/routing/StaticRoutesPage'))
 const BroadcastRelayPage = lazyPage(() => import('./pages/service/BroadcastRelayPage'))
 const ConsoleServerPage = lazyPage(() => import('./pages/service/ConsoleServerPage'))
+const DhcpClassesPage = lazyPage(() => import('./pages/service/DhcpClassesPage'))
+const DhcpDnsUpdatesPage = lazyPage(() => import('./pages/service/DhcpDnsUpdatesPage'))
 const DhcpLeasesPage = lazyPage(() => import('./pages/service/DhcpLeasesPage'))
 const DhcpNetworkPage = lazyPage(() => import('./pages/service/DhcpNetworkPage'))
 const DhcpNetworksPage = lazyPage(() => import('./pages/service/DhcpNetworksPage'))
@@ -88,6 +105,8 @@ const DhcpRelayPage = lazyPage(() => import('./pages/service/DhcpRelayPage'))
 const Dhcpv6LeasesPage = lazyPage(() => import('./pages/service/Dhcpv6LeasesPage'))
 const Dhcpv6NetworkPage = lazyPage(() => import('./pages/service/Dhcpv6NetworkPage'))
 const Dhcpv6ServerPage = lazyPage(() => import('./pages/service/Dhcpv6ServerPage'))
+const DnsDomainPage = lazyPage(() => import('./pages/service/DnsDomainPage'))
+const DnsDomainsPage = lazyPage(() => import('./pages/service/DnsDomainsPage'))
 const DnsDynamicPage = lazyPage(() => import('./pages/service/DnsDynamicPage'))
 const DnsForwardingPage = lazyPage(() => import('./pages/service/DnsForwardingPage'))
 const EventHandlerPage = lazyPage(() => import('./pages/service/EventHandlerPage'))
@@ -104,12 +123,18 @@ const SnmpPage = lazyPage(() => import('./pages/service/SnmpPage'))
 const SshPage = lazyPage(() => import('./pages/service/SshPage'))
 const TftpPage = lazyPage(() => import('./pages/service/TftpPage'))
 const BackupPage = lazyPage(() => import('./pages/system/BackupPage'))
+const CommitArchivePage = lazyPage(() => import('./pages/system/CommitArchivePage'))
 const GeneralPage = lazyPage(() => import('./pages/system/GeneralPage'))
 const HardwarePage = lazyPage(() => import('./pages/system/HardwarePage'))
 const HistoryPage = lazyPage(() => import('./pages/system/HistoryPage'))
 const SystemImagesPage = lazyPage(() => import('./pages/system/ImagesPage'))
+const LoginOptionsPage = lazyPage(() => import('./pages/system/LoginOptionsPage'))
+const SystemMorePage = lazyPage(() => import('./pages/system/MorePage'))
+const SystemOptionsPage = lazyPage(() => import('./pages/system/OptionsPage'))
 const PowerPage = lazyPage(() => import('./pages/system/PowerPage'))
+const RemoteLoginPage = lazyPage(() => import('./pages/system/RemoteLoginPage'))
 const SyslogPage = lazyPage(() => import('./pages/system/SyslogPage'))
+const TasksPage = lazyPage(() => import('./pages/system/TasksPage'))
 const UpgradesPage = lazyPage(() => import('./pages/system/UpgradesPage'))
 const UsersPage = lazyPage(() => import('./pages/system/UsersPage'))
 const IpsecCryptoPage = lazyPage(() => import('./pages/vpn/IpsecCryptoPage'))
@@ -121,6 +146,8 @@ const L2tpPage = lazyPage(() => import('./pages/vpn/L2tpPage'))
 const OpenconnectPage = lazyPage(() => import('./pages/vpn/OpenconnectPage'))
 const PptpPage = lazyPage(() => import('./pages/vpn/PptpPage'))
 const SstpPage = lazyPage(() => import('./pages/vpn/SstpPage'))
+const OpenvpnStatusPage = lazyPage(() => import('./pages/vpn/OpenvpnStatusPage'))
+const WireguardStatusPage = lazyPage(() => import('./pages/vpn/WireguardStatusPage'))
 
 /** An area's bare URL. Rendering the page next to the redirect holds the
  * redirect back until that page is loaded - on its own it would replace
@@ -172,7 +199,17 @@ export default function App() {
             <Route path="ethernet" element={<EthernetPage />} />
             <Route path="bonding" element={<BondingPage />} />
             <Route path="bridge" element={<BridgePage />} />
+            <Route path="wireguard" element={<WireguardPage />} />
+            <Route path="openvpn" element={<OpenvpnPage />} />
+            <Route path="pppoe" element={<PppoePage />} />
             <Route path="vrfs" element={<VrfPage />} />
+            <Route path="more" element={<MoreLayout to="/interfaces/more" pages={MORE_PAGES.interfaces} />}>
+              <Route index element={<InterfacesMorePage />} />
+              <Route path="tunnels" element={<TunnelsPage />} />
+              <Route path="vti" element={<VtiPage />} />
+              <Route path="dummy" element={<DummyPage />} />
+              <Route path="loopback" element={<LoopbackPage />} />
+            </Route>
           </Route>
 
           <Route path="/routes/*" element={<OldAreaRedirect from="/routes" to="/protocols" />} />
@@ -180,6 +217,7 @@ export default function App() {
             <Route index element={<AreaIndex to="live" page={LiveRoutesPage} />} />
             <Route path="live" element={<LiveRoutesPage />} />
             <Route path="static" element={<StaticRoutesPage />} />
+            <Route path="static/:table" element={<StaticRoutesPage />} />
             <Route path="bgp" element={<BGPPage />} />
             <Route path="ospf" element={<OSPFPage />} />
             <Route path="ospfv3" element={<OSPFv3Page />} />
@@ -190,6 +228,8 @@ export default function App() {
             <Route path="source" element={<SourceRulesPage />} />
             <Route path="destination" element={<DestinationRulesPage />} />
             <Route path="static" element={<StaticRulesPage />} />
+            <Route path="nat66" element={<Nat66Page />} />
+            <Route path="nat64" element={<Nat64Page />} />
             <Route path="translations" element={<TranslationsPage />} />
           </Route>
 
@@ -204,6 +244,7 @@ export default function App() {
           <Route path="/high-availability" element={<HighAvailabilityLayout />}>
             <Route index element={<AreaIndex to="vrrp" page={VrrpPage} />} />
             <Route path="vrrp" element={<VrrpPage />} />
+            <Route path="virtual-servers" element={<VirtualServersPage />} />
             <Route path="conntrack-sync" element={<ConntrackSyncPage />} />
           </Route>
 
@@ -221,6 +262,8 @@ export default function App() {
             <Route path="lists" element={<ListsPage />} />
             <Route path="route-maps" element={<RouteMapsPage />} />
             <Route path="local-route" element={<LocalRoutePage />} />
+            <Route path="routes" element={<PolicyRoutesPage />} />
+            <Route path="routes/:family/:name" element={<PolicyRoutePage />} />
           </Route>
 
           <Route path="/pki" element={<PKILayout />}>
@@ -239,13 +282,20 @@ export default function App() {
               <Route index element={<AreaIndex to="networks" page={DhcpNetworksPage} />} />
               <Route path="networks" element={<DhcpNetworksPage />} />
               <Route path="networks/:name" element={<DhcpNetworkPage />} />
+              <Route path="classes" element={<DhcpClassesPage />} />
+              <Route path="dns-updates" element={<DhcpDnsUpdatesPage />} />
               <Route path="leases" element={<DhcpLeasesPage />} />
             </Route>
             <Route path="dhcp-relay" element={<DhcpRelayPage />} />
             <Route path="ssh" element={<SshPage />} />
             <Route path="https" element={<HttpsPage />} />
             <Route path="dns-dynamic" element={<DnsDynamicPage />} />
-            <Route path="dns-forwarding" element={<DnsForwardingPage />} />
+            <Route path="dns-forwarding">
+              <Route index element={<AreaIndex to="settings" page={DnsForwardingPage} />} />
+              <Route path="settings" element={<DnsForwardingPage />} />
+              <Route path="records" element={<DnsDomainsPage />} />
+              <Route path="records/:name" element={<DnsDomainPage />} />
+            </Route>
             <Route path="router-advert" element={<RouterAdvertPage />} />
             <Route path="router-advert/:name" element={<RouterAdvertInterfacePage />} />
             <Route path="dhcpv6-server">
@@ -279,6 +329,14 @@ export default function App() {
             <Route path="power" element={<PowerPage />} />
             <Route path="images" element={<SystemImagesPage />} />
             <Route path="upgrades" element={<UpgradesPage />} />
+            <Route path="more" element={<MoreLayout to="/system/more" pages={MORE_PAGES.system} />}>
+              <Route index element={<SystemMorePage />} />
+              <Route path="tasks" element={<TasksPage />} />
+              <Route path="commit-archive" element={<CommitArchivePage />} />
+              <Route path="login" element={<LoginOptionsPage />} />
+              <Route path="remote-login" element={<RemoteLoginPage />} />
+              <Route path="options" element={<SystemOptionsPage />} />
+            </Route>
           </Route>
           <Route path="/container" element={<ContainerLayout />}>
             <Route index element={<AreaIndex to="containers" page={ContainersPage} />} />
@@ -299,6 +357,8 @@ export default function App() {
             <Route path="pptp" element={<PptpPage />} />
             <Route path="sstp" element={<SstpPage />} />
             <Route path="openconnect" element={<OpenconnectPage />} />
+            <Route path="wireguard" element={<WireguardStatusPage />} />
+            <Route path="openvpn" element={<OpenvpnStatusPage />} />
           </Route>
           <Route path="/config-tree" element={<ConfigTreeLayout />}>
             <Route index element={<AreaIndex to="tree" page={ConfigTreePage} />} />

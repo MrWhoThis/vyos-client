@@ -6,7 +6,11 @@ export const AREA_TABS = {
     { to: '/interfaces/ethernet', label: 'Ethernet' },
     { to: '/interfaces/bonding', label: 'Bonding' },
     { to: '/interfaces/bridge', label: 'Bridge' },
+    { to: '/interfaces/wireguard', label: 'WireGuard' },
+    { to: '/interfaces/openvpn', label: 'OpenVPN' },
+    { to: '/interfaces/pppoe', label: 'PPPoE' },
     { to: '/interfaces/vrfs', label: 'VRFs' },
+    { to: '/interfaces/more', label: 'More' },
   ],
   protocols: [
     { to: '/protocols/live', label: 'Live Routes' },
@@ -26,6 +30,7 @@ export const AREA_TABS = {
   ],
   highAvailability: [
     { to: '/high-availability/vrrp', label: 'VRRP' },
+    { to: '/high-availability/virtual-servers', label: 'Virtual Servers' },
     { to: '/high-availability/conntrack-sync', label: 'Conntrack-sync' },
   ],
   firewall: [
@@ -38,6 +43,8 @@ export const AREA_TABS = {
     { to: '/nat/source', label: 'Source' },
     { to: '/nat/destination', label: 'Destination' },
     { to: '/nat/static', label: 'Static' },
+    { to: '/nat/nat66', label: 'NAT66' },
+    { to: '/nat/nat64', label: 'NAT64' },
     { to: '/nat/translations', label: 'Translations' },
   ],
   vpn: [
@@ -49,12 +56,15 @@ export const AREA_TABS = {
     { to: '/vpn/pptp', label: 'PPTP' },
     { to: '/vpn/sstp', label: 'SSTP' },
     { to: '/vpn/openconnect', label: 'OpenConnect' },
+    { to: '/vpn/wireguard', label: 'WireGuard' },
+    { to: '/vpn/openvpn', label: 'OpenVPN' },
   ],
   policy: [
     { to: '/policy/prefix-lists', label: 'Prefix Lists' },
     { to: '/policy/lists', label: 'Lists' },
     { to: '/policy/route-maps', label: 'Route Maps' },
     { to: '/policy/local-route', label: 'Local Route' },
+    { to: '/policy/routes', label: 'Policy Routes' },
   ],
   pki: [
     { to: '/pki/cas', label: 'Certificate Authorities' },
@@ -78,6 +88,7 @@ export const AREA_TABS = {
     { to: '/system/power', label: 'Power' },
     { to: '/system/images', label: 'Images' },
     { to: '/system/upgrades', label: 'Upgrades' },
+    { to: '/system/more', label: 'More' },
   ],
   diagnostics: [
     { to: '/diagnostics/ping', label: 'Ping' },
@@ -92,6 +103,23 @@ export const AREA_TABS = {
   ],
 }
 
+/** The pages below the tab "More" of an area, also for the search. */
+export const MORE_PAGES = {
+  interfaces: [
+    { to: '/interfaces/more/tunnels', title: 'Tunnels' },
+    { to: '/interfaces/more/vti', title: 'VTI' },
+    { to: '/interfaces/more/dummy', title: 'Dummy' },
+    { to: '/interfaces/more/loopback', title: 'Loopback' },
+  ],
+  system: [
+    { to: '/system/more/tasks', title: 'Scheduled tasks' },
+    { to: '/system/more/commit-archive', title: 'Commit archive' },
+    { to: '/system/more/login', title: 'Login options' },
+    { to: '/system/more/remote-login', title: 'RADIUS and TACACS+' },
+    { to: '/system/more/options', title: 'System options' },
+  ],
+}
+
 /** The pages of the services, also for the search. */
 export const SERVICE_PAGES = [
   { to: '/service/ntp', title: 'NTP' },
@@ -103,10 +131,19 @@ export const SERVICE_PAGES = [
     tabs: [
       { to: '/service/dhcp-server/networks', label: 'Networks' },
       { to: '/service/dhcp-server/leases', label: 'Leases' },
+      { to: '/service/dhcp-server/classes', label: 'Client classes' },
+      { to: '/service/dhcp-server/dns-updates', label: 'DNS updates' },
     ],
   },
   { to: '/service/dhcp-relay', title: 'DHCP relay' },
-  { to: '/service/dns-forwarding', title: 'DNS forwarding' },
+  {
+    to: '/service/dns-forwarding',
+    title: 'DNS forwarding',
+    tabs: [
+      { to: '/service/dns-forwarding/settings', label: 'Settings' },
+      { to: '/service/dns-forwarding/records', label: 'Own records' },
+    ],
+  },
   { to: '/service/dns-dynamic', title: 'Dynamic DNS' },
   { to: '/service/router-advert', title: 'Router advertisements' },
   {

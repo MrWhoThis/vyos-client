@@ -1,16 +1,17 @@
-import { Alert, Badge, SimpleGrid } from '@mantine/core'
+import { Alert, Badge } from '@mantine/core'
 import { Navigate, useParams } from 'react-router-dom'
+import CommitProblems from '../../components/CommitProblems'
 import EntryPage from '../../components/EntryPage'
-import DefaultActionField from '../../components/firewall/DefaultActionField'
 import RuleList from '../../components/firewall/RuleList'
+import RulesetFields from '../../components/firewall/RulesetFields'
 import LoadState from '../../components/LoadState'
 import Section from '../../components/Section'
 import SettingsForm from '../../components/SettingsForm'
-import TextField from '../../components/TextField'
 import { parseRulesetRows, useFirewallConfig } from '../../hooks/useFirewallConfig'
-import { descriptionError } from '../../lib/fieldChecks'
+import { missingGroupProblems } from '../../lib/firewallGroupUses'
 import { rulesetPath, type RulesetRef } from '../../lib/firewallParse'
 import {
+  conntrackProblems,
   guardsRouter,
   rulesetDeleteWarning,
   rulesetSettings,
@@ -18,6 +19,12 @@ import {
   rulesetUsers,
 } from '../../lib/firewallRulesetForm'
 import { FAMILY_LABELS, type FirewallRuleset } from '../../lib/firewallTypes'
+
+const LOCKOUT = {
+  edit: 'This rule can decide whether you reach the router, including this app. Use Safe apply for the commit.',
+  delete:
+    'You can lose access to the router, including this app, if this rule lets you in. Use Safe apply for the commit.',
+}
 
 export default function RulesetDetailPage() {
   const { family, kind, id = '' } = useParams()
@@ -37,6 +44,7 @@ function RulesetPage({ rulesetRef }: { rulesetRef: RulesetRef }) {
   const ruleset = rulesets.find(isThis)
   const { committed } = node((firewall) => ({ ruleset: parseRulesetRows(firewall).find(isThis) }), rulesetPath(rulesetRef))
   const users = kind === 'custom' ? rulesetUsers(after, rulesetRef) : []
+  const guards = guardsRouter(after, rulesetRef)
   // VyOS always has the base chains, so there is only something to restore.
   const hasOwnNode = kind === 'custom' || ruleset?.queued === 'deleted'
 
@@ -54,11 +62,16 @@ function RulesetPage({ rulesetRef }: { rulesetRef: RulesetRef }) {
       >
         {(row) => (
           <>
-            {guardsRouter(rulesetRef) && (
+            <CommitProblems
+              problems={[...conntrackProblems(after, rulesetRef), ...missingGroupProblems(after, rulesetRef)]}
+            />
+            {guards && (
               <Alert color="yellow" mb="md" py="xs">
-                {id === 'input'
-                  ? 'This ruleset decides who reaches the router itself, including this app.'
-                  : 'This ruleset decides what the router itself may send, including the answers of this app.'}{' '}
+                {kind === 'custom'
+                  ? 'Traffic of the router itself passes this ruleset, maybe also that of this app.'
+                  : id === 'input'
+                    ? 'This ruleset decides who reaches the router itself, including this app.'
+                    : 'This ruleset decides what the router itself may send, including the answers of this app.'}{' '}
                 If you drop by default, or delete, disable, change or move a rule, you can lose access. Use Safe apply for
                 the commit.
               </Alert>
@@ -70,24 +83,10 @@ function RulesetPage({ rulesetRef }: { rulesetRef: RulesetRef }) {
                 committed={rulesetSettings(committed.ruleset)}
                 toOps={(before, after) => rulesetToOps(rulesetRef, before, after)}
               >
-                {({ values, update }) => (
-                  <SimpleGrid cols={{ base: 1, xs: 2 }} spacing="xs">
-                    <DefaultActionField
-                      kind={kind}
-                      value={values.defaultAction}
-                      onChange={(value) => update('defaultAction', value)}
-                    />
-                    <TextField
-                      label="Description"
-                      value={values.description}
-                      onChange={(value) => update('description', value)}
-                      error={descriptionError(values.description)}
-                    />
-                  </SimpleGrid>
-                )}
+                {(form) => <RulesetFields rulesetRef={rulesetRef} guardsRouter={guards} {...form} />}
               </SettingsForm>
             </Section>
-            <RuleList rulesetRef={rulesetRef} deleted={row.queued === 'deleted'} />
+            <RuleList rulesetRef={rulesetRef} deleted={row.queued === 'deleted'} lockout={guards ? LOCKOUT : undefined} />
           </>
         )}
       </EntryPage>

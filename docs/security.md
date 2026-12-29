@@ -58,6 +58,9 @@ VyOS Client supports two login modes, selected by `AUTH_MODE`
     via PAM against a remote server, not a local `encrypted-password`
     leaf, so there's nothing to verify against locally. Only local
     `system login user` accounts work.
+  - **One-time codes are not asked for.** A user with `authentication otp` needs
+    the code for SSH and the console, but signs in to this app with the
+    password alone. The form of the user says so.
   - A disabled account (`system login user <name> disable`) or one
     with no password set (`encrypted-password` defaults to `!`, VyOS's
     "locked" sentinel) is correctly rejected, same as VyOS's own login
@@ -108,7 +111,9 @@ keeps polling while "Live charts" or auto-refresh is on, so an open
 Dashboard stays signed in until the 12-hour cap.
 `SESSION_SECRET` should be set explicitly and
 treated as a high-value secret: anyone who has it can mint a valid
-session without knowing the actual password. Rotating it invalidates
+session without knowing the actual password. Example values that this
+project has published are therefore ignored: the backend logs a warning and
+uses a random secret, as if none were set. Rotating it invalidates
 every outstanding session at once, which is the only revocation
 mechanism available (individual sessions can't be revoked before they
 expire, by design — see
@@ -171,7 +176,16 @@ secrets, IPsec pre-shared secrets, WireGuard private keys — **are**
 returned verbatim by `/retrieve`.
 
 A few names are only a secret in one place, such as `authentication` of an
-NHRP tunnel. The same file lists those as `sensitivePaths`.
+NHRP tunnel and the user name of an OpenVPN client. The same file lists those as `sensitivePaths`.
+
+Before 2026.11, a destination of the commit archive is a URL with the login in
+it, such as `scp://user:password@host/dir`. Of these (`sensitiveUrlPaths`),
+only the login is masked, so that they can be told apart. To delete one, the
+browser sends the masked URL, and the backend looks up the real one on the
+router. VyOS repeats the URLs in its answer to a commit, so logins in URLs are
+also masked in its error messages and in the logs. The same applies to the
+address of a remote firewall group. A key in another part of an address, such as
+`?token=`, is not masked.
 
 VyOS also writes secrets into its own log, for example the VRRP password
 each time keepalived loads its configuration. The Logs page and the files
@@ -271,16 +285,54 @@ Design choices worth being explicit about:
 
 ## TLS
 
-By default, if `TLS_CERT_FILE`/`TLS_KEY_FILE` aren't set, the backend
-generates a self-signed certificate at startup (mirroring VyOS's own
-documented default behavior for its API). This is fine for evaluation
-but browsers will show a warning, and there's no certificate pinning
-protecting the connection from a network-level MITM in that mode. For
-production use, either:
+The backend uses the first certificate it finds
+(`backend/internal/servercert`):
 
-- Mount a real certificate (e.g. issued by an internal PKI, or via
-  VyOS's own `pki` subsystem export) and set `TLS_CERT_FILE`/
-  `TLS_KEY_FILE`, or
+1. The files in `TLS_CERT_FILE` and `TLS_KEY_FILE`.
+2. `pki certificate vyos-client` in the configuration of VyOS, or the entry
+   that `TLS_PKI_CERTIFICATE` names. It is checked every hour, so a renewed or
+   replaced certificate is used without a restart. If the check fails or the
+   entry is gone, the current certificate stays.
+3. A self-signed certificate derived from `SESSION_SECRET`, if that has at
+   least 64 characters and only hexadecimal digits, like the output of
+   `openssl rand -hex 32`. It stays the same until the secret changes.
+4. A self-signed certificate that is new after every start.
+
+Browsers warn about a self-signed certificate, and remember an accepted one
+only as long as it stays exactly the same (Chrome for about a week). If a
+browser warns although nothing has changed, someone may be intercepting the
+connection. With a certificate that is new after every start, you can't tell.
+
+If the certificate is new after every start, an upgrade under System >
+Upgrades also queues a PKI entry with the current one, so that the new version
+keeps it. You can discard that change. The upgrade doesn't send its key to the
+browser.
+
+What to know about the key:
+
+- **From the PKI**, it is in the configuration, its backups and its archive,
+  like `VYOS_API_KEY`. Config sync of the section `pki` also copies it.
+- **Derived**, anyone who knows `SESSION_SECRET` can calculate it. The
+  certificate is public, so a guessable secret could be found by trying. That
+  is why only random ones are used. After a leak, change the secret and remove
+  the exception from your browsers. After a leak of a key in the PKI, replace
+  or delete that entry instead.
+- Whoever has the key can pretend to be this app towards your browser, but
+  can't decrypt recorded traffic.
+
+### ACME
+
+An ACME certificate (`set pki certificate vyos-client acme ...`) works if VyOS
+can show its key, which rolling can since June 2026. On older releases, and
+until it is issued, the self-signed certificate is used, and the log says so.
+
+### A certificate that browsers trust
+
+For production use, either:
+
+- Add a certificate from your own CA, or an ACME one, to the PKI of VyOS. On
+  releases that can't show keys, intermediate certificates are missing.
+- Mount a certificate and set `TLS_CERT_FILE`/`TLS_KEY_FILE`, or
 - Put a reverse proxy with a real certificate in front of the container
   and set `TLS_ENABLED=false` (see below) so the backend itself serves
   plain HTTP behind it, rather than doubly encrypting the same
@@ -322,12 +374,31 @@ This is the same trade-off as the "reverse proxy in front" option
 above, made explicit and first-class instead of requiring the backend
 to redundantly re-encrypt a connection the proxy already secured.
 
-Similarly, `VYOS_API_INSECURE_SKIP_VERIFY` disables certificate
-verification on the backend→VyOS connection; only use it in lab
-environments against VyOS's own self-signed default, never in
-production. If VyOS's HTTPS API has a real certificate bound (`service
-https certificates certificate <name>`), leave this at its default
-(`false`).
+### The connection to the VyOS API
+
+The backend checks the certificate of the VyOS API. VyOS's own self-signed
+one fails that check, and then no login works in the default `AUTH_MODE`.
+`VYOS_API_INSECURE_SKIP_VERIFY=true` switches the check off:
+
+- **Acceptable** if `VYOS_API_URL` points at the router that the container
+  runs on, as in both
+  [examples](../deploy/container-config-examples/): the connection stays on
+  the loopback interface or in the router's own container network.
+- **Not acceptable** if the connection goes over a network. Whoever can
+  intercept it can pretend to be the router and gets `VYOS_API_KEY`, which
+  allows everything. The only exception is a test router in a network you
+  trust.
+
+To keep the check on (the default, `false`), VyOS needs a certificate that
+the container trusts, in `service https certificates certificate <name>`:
+
+- It has to be valid for the host in `VYOS_API_URL`. A certificate for a name
+  doesn't match `https://127.0.0.1`, so use that name in the URL. The
+  container has to resolve it to the router.
+- It has to come from a public CA. This app has no setting for your own CA.
+  The Go runtime does read the variable `SSL_CERT_DIR`, so a mounted folder
+  with your CA certificate as a PEM file should work, but that isn't tested
+  on VyOS.
 
 ## Security headers
 
@@ -340,10 +411,10 @@ in `cmd/vyos-client/serve.go` (`backend/internal/api/security_headers.go`):
 - `X-Frame-Options: DENY`
 - `Referrer-Policy: no-referrer`
 - `Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`
-- `Strict-Transport-Security: max-age=31536000; includeSubDomains` — only
-  when `TLS_ENABLED=true` (advertising HSTS while actually serving
-  plain HTTP would tell browsers to *require* HTTPS for this host going
-  forward, breaking the next plain-HTTP visit).
+- `Strict-Transport-Security: max-age=31536000` — only when
+  `TLS_ENABLED=true` and the certificate isn't self-signed. A browser that
+  has seen it no longer lets you accept a self-signed certificate for this
+  name. Subdomains are left out, because other devices can live there.
 
 This is deliberate defense-in-depth independent of the LAN-only threat
 model described below: nothing about being LAN-only prevents
@@ -435,9 +506,10 @@ stay `'self'` with no exception at all.
   so even this app's own curated allowlist (`/config`, `/var/log`) is
   something an operator may reasonably want to opt out of entirely
   rather than rely on that allowlist alone. Within that allowlist,
-  `.boot` config files, `/config/archive` and `/config/auth` (private
-  keys) are blocked, because they contain unmasked secrets (the file
-  browser shows raw file contents, not the masked config view).
+  complete configurations (`*.boot`, `config.boot*`, `*.pre-migration`, and unfinished saves),
+  `/config/archive` and `/config/auth` (private keys) are blocked, because
+  they contain unmasked secrets (the file browser shows raw file contents,
+  not the masked config view).
 
 ### Restricting access to LAN clients only
 

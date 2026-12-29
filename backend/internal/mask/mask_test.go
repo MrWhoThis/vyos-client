@@ -3,6 +3,7 @@ package mask_test
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -286,11 +287,18 @@ func TestIsMaskedPath_SensitivePaths(t *testing.T) {
 		"protocols nhrp tunnel tun0 authentication":                true,
 		"nhrp tunnel tun0 authentication":                          true,
 		"system config-management commit-archive location":         true,
+		"firewall group remote-group BLOCK url":                    true,
+		"system update-check url":                                  false,
 		"protocols ospf area 0 authentication":                     false,
 		"interfaces tunnel tun0 authentication":                    false,
 		"tunnel tun0 authentication":                               false,
 		"service dhcp-server location":                             false,
 		"protocols nhrp tunnel tun0 authentication something-else": false,
+
+		"service dns forwarding authoritative-domain example.com records txt default._domainkey value": false,
+		"service dns forwarding authoritative-domain example.com records spf auth value":               false,
+		"service dns forwarding authoritative-domain example.com records txt password":                 true,
+		"container name records environment default._domainkey value":                                  true,
 	} {
 		if got := mask.IsMaskedPath(strings.Fields(path)); got != want {
 			t.Errorf("IsMaskedPath(%s) = %v, want %v", path, got, want)
@@ -305,5 +313,177 @@ func TestRedactSetCommands_SensitivePaths(t *testing.T) {
 		"set protocols ospf area 0 authentication 'md5'\n")
 	if strings.Contains(got, "secret") || !strings.Contains(got, "authentication 'md5'") {
 		t.Errorf("got %s", got)
+	}
+}
+
+func TestWireGuardKeysAreMasked(t *testing.T) {
+	path := []string{"interfaces", "wireguard", "wg0"}
+	tree := mask.Tree(map[string]any{
+		"private-key": "router-secret",
+		"peer":        map[string]any{"phone": map[string]any{"preshared-key": "shared-secret", "public-key": "public"}},
+	}, path)
+	want := map[string]any{
+		"private-key": mask.MaskPlaceholder,
+		"peer":        map[string]any{"phone": map[string]any{"preshared-key": mask.MaskPlaceholder, "public-key": "public"}},
+	}
+	if !reflect.DeepEqual(tree, want) {
+		t.Errorf("Tree = %v, want %v", tree, want)
+	}
+	commands := mask.RedactSetCommands("set interfaces wireguard wg0 private-key 'router-secret'\n" +
+		"set interfaces wireguard wg0 peer phone preshared-key 'shared-secret'")
+	if strings.Contains(commands, "-secret") {
+		t.Errorf("RedactSetCommands = %s", commands)
+	}
+}
+
+func TestValue_URL(t *testing.T) {
+	path := strings.Fields("system config-management commit-archive location")
+	for in, want := range map[string]string{
+		"scp://bob:hunter2@192.0.2.1/dir":        "scp://••••••••@192.0.2.1/dir",
+		"scp://bob:hunt@er/2@[2001:db8::1]:22/x": "scp://••••••••@[2001:db8::1]:22/x",
+		"git+https://token@example.com/a.git":    "git+https://••••••••@example.com/a.git",
+		"tftp://192.0.2.1/dir":                   "tftp://192.0.2.1/dir",
+		"bob:hunter2@192.0.2.1":                  "••••••••",
+		"scp://bob:hunter2@x/a@b":                "scp://••••••••@b",
+	} {
+		if got := mask.Value(path, in); got != want {
+			t.Errorf("Value(%s) = %s, want %s", in, got, want)
+		}
+		tree := mask.Tree(map[string]any{"commit-archive": map[string]any{"location": []any{in}}}, nil)
+		if got := tree.(map[string]any)["commit-archive"].(map[string]any)["location"].([]any)[0]; got != want {
+			t.Errorf("Tree with %s = %s, want %s", in, got, want)
+		}
+		if got := mask.Words(append(path[:len(path):len(path)], in)); got[len(got)-1] != want {
+			t.Errorf("Words with %s = %s, want %s", in, got, want)
+		}
+		prefix := "set " + strings.Join(path, " ")
+		if got := mask.RedactSetCommands(prefix + " '" + in + "'"); got != prefix+" '"+want+"'" {
+			t.Errorf("RedactSetCommands with %s = %s, want %s", in, got, want)
+		}
+	}
+}
+
+func TestFirewallSecretsAreMasked(t *testing.T) {
+	tree := mask.Tree(map[string]any{
+		"group": map[string]any{"remote-group": map[string]any{
+			"LOGIN": map[string]any{"url": "https://bob:hunter2@example.com/list?a=b"},
+			"OPEN":  map[string]any{"url": "https://example.com/list"},
+		}},
+		"global-options": map[string]any{"geoip": map[string]any{"maxmind-account-id": "123", "maxmind-license-key": "hunter2"}},
+	}, []string{"firewall"})
+	want := map[string]any{
+		"group": map[string]any{"remote-group": map[string]any{
+			"LOGIN": map[string]any{"url": "https://••••••••@example.com/list?a=b"},
+			"OPEN":  map[string]any{"url": "https://example.com/list"},
+		}},
+		"global-options": map[string]any{"geoip": map[string]any{"maxmind-account-id": "123", "maxmind-license-key": "••••••••"}},
+	}
+	if !reflect.DeepEqual(tree, want) {
+		t.Errorf("Tree = %v, want %v", tree, want)
+	}
+	for path, value := range map[string]string{
+		"firewall group remote-group LOGIN url":             "https://bob:hunter2@example.com/list",
+		"firewall global-options geoip maxmind-license-key": "hunter2",
+	} {
+		if got := mask.RedactSetCommands("set " + path + " '" + value + "'"); strings.Contains(got, "hunter2") {
+			t.Errorf("RedactSetCommands = %s", got)
+		}
+		// The history compares the words of the settings.
+		if got := mask.Words(append(strings.Fields(path), value)); strings.Contains(got[len(got)-1], "hunter2") {
+			t.Errorf("Words = %v", got)
+		}
+	}
+}
+
+// In newer versions, a location of the commit archive has a name and settings.
+func TestTree_CommitArchiveLocation(t *testing.T) {
+	got := mask.Tree(map[string]any{"commit-archive": map[string]any{"location": map[string]any{"nas": map[string]any{
+		"scp": map[string]any{"server": "192.0.2.1", "authentication": map[string]any{"username": "bob", "password": "hunter2"}},
+	}}}}, nil)
+	want := map[string]any{"commit-archive": map[string]any{"location": map[string]any{"nas": map[string]any{
+		"scp": map[string]any{"server": "192.0.2.1", "authentication": map[string]any{"username": "bob", "password": "••••••••"}},
+	}}}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %v", got)
+	}
+}
+
+func TestDNSUpdateKeysAreMasked(t *testing.T) {
+	path := []string{"service", "dhcp-server", "dynamic-dns-update", "tsig-key"}
+	tree := mask.Tree(map[string]any{"updates": map[string]any{"algorithm": "sha256", "secret": "c2VjcmV0"}}, path)
+	want := map[string]any{"updates": map[string]any{"algorithm": "sha256", "secret": mask.MaskPlaceholder}}
+	if !reflect.DeepEqual(tree, want) {
+		t.Errorf("Tree = %v, want %v", tree, want)
+	}
+	command := strings.Join(path, " ") + " updates secret "
+	if got := mask.RedactSetCommands("set " + command + "'c2VjcmV0'"); strings.Contains(got, "c2VjcmV0") {
+		t.Errorf("RedactSetCommands = %s", got)
+	}
+	// The history compares the words of the settings.
+	if got := mask.Words(strings.Fields(command + "c2VjcmV0")); got[len(got)-1] != mask.MaskPlaceholder {
+		t.Errorf("Words = %v", got)
+	}
+}
+
+func TestOpenVPNSecretsAreMasked(t *testing.T) {
+	tree := mask.Tree(map[string]any{
+		"interfaces": map[string]any{"openvpn": map[string]any{"vtun0": map[string]any{
+			"authentication": map[string]any{"username": "alice", "password": "hunter2"},
+			"tls":            map[string]any{"auth-key": "office", "certificate": "router"},
+		}}},
+		"pki": map[string]any{"openvpn": map[string]any{"shared-secret": map[string]any{
+			"office": map[string]any{"key": "0123abcd", "version": "1"},
+		}}},
+	}, nil)
+	want := map[string]any{
+		"interfaces": map[string]any{"openvpn": map[string]any{"vtun0": map[string]any{
+			"authentication": map[string]any{"username": mask.MaskPlaceholder, "password": mask.MaskPlaceholder},
+			"tls":            map[string]any{"auth-key": "office", "certificate": "router"},
+		}}},
+		"pki": map[string]any{"openvpn": map[string]any{"shared-secret": map[string]any{
+			"office": map[string]any{"key": mask.MaskPlaceholder, "version": "1"},
+		}}},
+	}
+	if !reflect.DeepEqual(tree, want) {
+		t.Errorf("Tree = %v, want %v", tree, want)
+	}
+	for _, command := range []string{
+		"interfaces openvpn vtun0 authentication username alice",
+		"interfaces openvpn vtun0 authentication password hunter2",
+		"pki openvpn shared-secret office key 0123abcd",
+	} {
+		words := strings.Fields(command)
+		secret := words[len(words)-1]
+		commands := "set " + strings.Join(words[:len(words)-1], " ") + " '" + secret + "'\n"
+		if got := mask.RedactSetCommands(commands); strings.Contains(got, secret) {
+			t.Errorf("the set commands show %s", got)
+		}
+		// The history shows the words of what a commit has changed.
+		if got := mask.Words(words); got[len(got)-1] != mask.MaskPlaceholder {
+			t.Errorf("the history shows %v", got)
+		}
+	}
+}
+
+func TestOpenSSHKeysAreMasked(t *testing.T) {
+	config := map[string]any{"pki": map[string]any{"openssh": map[string]any{"user-ca": map[string]any{
+		"private": map[string]any{"key": "b3BlbnNzaC1rZXk", "password-protected": map[string]any{}},
+		"public":  map[string]any{"key": "AAAAB3NzaC1yc2E", "type": "ssh-rsa"},
+	}}}}
+	want := map[string]any{"pki": map[string]any{"openssh": map[string]any{"user-ca": map[string]any{
+		"private": map[string]any{"key": mask.MaskPlaceholder, "password-protected": map[string]any{}},
+		"public":  map[string]any{"key": mask.MaskPlaceholder, "type": "ssh-rsa"},
+	}}}}
+	if got := mask.Tree(config, nil); !reflect.DeepEqual(got, want) {
+		t.Errorf("Tree = %v", got)
+	}
+
+	const path = "pki openssh user-ca private key"
+	if got := mask.RedactSetCommands("set " + path + " 'b3BlbnNzaC1rZXk'"); strings.Contains(got, "b3Blb") {
+		t.Errorf("RedactSetCommands = %q", got)
+	}
+	// The history compares the words of the settings.
+	if got := mask.Words(append(strings.Fields(path), "b3BlbnNzaC1rZXk")); strings.Contains(got[len(got)-1], "b3Blb") {
+		t.Errorf("Words = %v", got)
 	}
 }

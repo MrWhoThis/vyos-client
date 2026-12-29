@@ -7,10 +7,10 @@ import Fact from '../components/Fact'
 import InterfacesTable from '../components/InterfacesTable'
 import LoadError from '../components/LoadError'
 import LoadState from '../components/LoadState'
-import NeedsAttention from '../components/NeedsAttention'
 import RefreshControl from '../components/RefreshControl'
 import Section from '../components/Section'
 import UsageChart from '../components/UsageChart'
+import { UncheckedStates } from '../components/NeedsAttention'
 import { useConnections } from '../hooks/useConnections'
 import { useInterfaceLinks } from '../hooks/useInterfaceLinks'
 import { useInterfaces } from '../hooks/useInterfaces'
@@ -120,7 +120,7 @@ export default function DashboardPage() {
         </dl>
       </Paper>
 
-      <NeedsAttention />
+      <UncheckedStates />
 
       <div className="mb-4 grid gap-4 md:grid-cols-3">
         <ChartPanel title="CPU load">
