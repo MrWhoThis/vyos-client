@@ -193,7 +193,7 @@ ping, traces the route to it, finds a connection by its address after NAT and
 lists the processes.
 
 `search.spec.ts` finds a rule by its description, an interface by its name, a
-reservation by its address and an interface without a page, and opens them.
+reservation by its address and a node without a page, and opens them.
 
 The others cover most major configuration areas - one spec
 per area, each driving that area's own real page/form (not raw Config
@@ -202,23 +202,46 @@ the change genuinely persisted: `interfaces.spec.ts` (eth0 description,
 VLANs, a bond and a bridge, created, changed and deleted, and the gateway in
 the list of neighbors), `interfaces-live.spec.ts` (the state of a bond without
 an LACP partner and of a bridge, link changes, and the DHCP lease of eth0),
-`interfaces-vrf.spec.ts` (VRF, created and deleted),
+`interfaces-ports.spec.ts` (a VLAN-aware bridge whose VLANs do or don't let a device
+behind it answer, and the rare options of a port, a VLAN and a bond, created, changed
+and deleted),
+`interfaces-vrf.spec.ts` (VRF, created, changed and deleted),
+`interfaces-wireguard.spec.ts` (an interface and a device, whose configuration
+is given to a second interface so that both really connect, then changed and
+deleted, and that the private key of the device never leaves the page),
+`interfaces-openvpn.spec.ts` (a server and a client that connect over the loopback
+with certificates and a key, and a site-to-site tunnel without another side, then
+changed, switched to another mode and deleted),
+`interfaces-pppoe.spec.ts` (PPPoE and DHCP connections to servers on the same
+router, with a prefix that is only configured, then changed and deleted),
+`interfaces-virtual.spec.ts` (two tunnels that connect the router with a VRF of
+its own, traced through, a VTI with a peer, a dummy interface and an address of the
+loopback interface, created, changed and deleted),
 `static-routes.spec.ts` (IPv4 and IPv6 routes, created, changed and
 deleted, and looked up in the live routes), `firewall.spec.ts` (an IPv4
 and an IPv6 ruleset with rules, a move, an IPv6 group and global options,
 created, changed and deleted, and the hits of an input rule),
-`firewall-zones.spec.ts` (zones with
+`firewall-rule-options.spec.ts` (rules with nearly every condition and action,
+defaults of rulesets and global options, likewise, and what is left of a rule
+when all of them are removed), `firewall-groups.spec.ts` (nested, remote and dynamic groups, rules and a policy route with
+countries, and where their database comes from, created, changed and deleted, with a
+list from a small server of the test), `firewall-zones.spec.ts` (zones with
 members and rulesets of both families, likewise),
 `nat.spec.ts` (source, destination and static rules, created, changed
 and deleted, the hits of a destination rule, and the state and traffic of an active
-translation), `dhcp.spec.ts` (the server switched on
+translation), `nat-options.spec.ts` (load balancing,
+mappings, domain names, interface and MAC groups of NAT rules, likewise), `nat-ipv6.spec.ts` (NAT66 rules
+and a NAT64 rule with pools, likewise, and DNS64), `dhcp.spec.ts` (the server switched on
 from the list of services with two networks, ranges and reservations, then
-changed and paused), `qos.spec.ts` (policies with classes, matches and a
-match group, assigned to eth1, created, changed and deleted),
+changed and paused), `dhcp-options.spec.ts` (network boot, routes, a client class,
+DNS updates with a key and high availability, and the lease of a real client in a VRF,
+made static), `qos.spec.ts` (policies of every type, some with classes, matches and a
+match group, assigned to eth1, created, changed and deleted, and the live status of CAKE),
 `policy.spec.ts` (prefix, AS path and community
 lists and a route map, created, changed and deleted),
 `policy-local-route.spec.ts` (IPv4 and IPv6 rules, created, changed and
-deleted), `service-console-server.spec.ts` (devices, likewise),
+deleted), `policy-routes.spec.ts` (a policy, its rules and routing tables with
+their routes, created, changed, moved and deleted), `service-console-server.spec.ts` (devices, likewise),
 `service-mdns.spec.ts` (switched on, changed and paused), `vpn.spec.ts` (IPsec
 peers with a pre-shared key, a certificate and a key pair, IKEv2 remote
 access, L2TP and OpenConnect, created, changed and deleted, with a tunnel that
@@ -226,14 +249,17 @@ is down and empty lists of connected users), `load-balancing.spec.ts` (HAProxy
 services, backends and rules, created, changed and removed),
 `load-balancing-wan.spec.ts` (an interface with failing checks and rules,
 likewise),
-`high-availability.spec.ts` (VRRP groups, a sync group and conntrack-sync,
+`high-availability.spec.ts` (VRRP groups, a sync group, a virtual server and conntrack-sync,
 set up in one commit, then changed and removed),
 `container.spec.ts` (networks and a container that never starts, so its
 state is "Not running", created, changed and deleted, and a pull that fails), `pki.spec.ts` (CA,
-certificate, key pair and DH parameters from real PEM files, and an ACME
+certificate, key pair, OpenSSH key and DH parameters from real key files, and an ACME
 request up to certbot), `system-users.spec.ts` (a
 password-protected user, confirming the password is never exposed
 anywhere including the Config Tree, then changed and deleted),
+`system-more.spec.ts` (scheduled tasks, the commit archive, banners, operators,
+RADIUS, one-time codes, system options and rare options of syslog, likewise, and
+that their secrets are masked),
 `system.spec.ts` (settings, static host names and syslog, created, changed
 and deleted), `service-snmp.spec.ts` (settings, a
 community, and a view, group, user and trap targets of version 3, set up in
@@ -241,9 +267,11 @@ one commit, then changed), `service-dhcpv6-server.spec.ts` (a network with
 a range, a reservation and a delegated prefix, likewise, and its empty list
 of leases),
 `service-router-advert.spec.ts` (prefixes, name servers and a route,
-likewise), `service-status.spec.ts` (the live state of NTP, Dynamic DNS, DNS
+likewise), `service-ntp-https.spec.ts` (rare options of NTP and tokens
+for the HTTPS API, set and removed, while the API key keeps working), `service-status.spec.ts` (the live state of NTP, Dynamic DNS, DNS
 forwarding and LLDP without a partner, and checks for updates against a small
-server of the test), `live-states.spec.ts` (the hardware of the VM, SSH host
+server of the test), `service-dns-records.spec.ts` (own DNS records of every
+type and the rare options of DNS forwarding, created, changed and deleted), `live-states.spec.ts` (the hardware of the VM, SSH host
 keys and blocked addresses, the members of a dynamic firewall group and the
 routes of a VRF), `routing-bgp.spec.ts` (neighbors, a peer group,
 networks and redistribution, created, changed and removed, and the state of
@@ -342,24 +370,38 @@ happened, not a real test failure; just retry once load settles.
   isn't guaranteed reliable in this QEMU/CI environment and can be
   slow. A good candidate for its own dedicated future spec once in-VM
   internet reliability is confirmed.
+- **Policy routes** are only tested on eth1 too. That traffic really takes the
+  chosen table isn't tested.
+- **Load balancing of NAT rules** is only committed. That connections really reach
+  all servers isn't tested.
 - **WAN load balancing** is only tested on eth1, which nothing is connected
   to. That a rule really spreads traffic isn't tested.
 - **VPN tunnels that are up and connected users aren't covered**, because
   there is no second machine to connect. The parsers are tested with
   examples instead.
-- **DHCP and DHCPv6 leases aren't covered**, because no device asks for one:
-  the specs only see the empty lists. The parsers are tested with examples
-  instead.
+- **One-time codes, bridges and logins of OpenVPN** are only configured. That a client
+  can sign in with them isn't tested.
+- **DHCPv6 leases aren't covered**, because no device asks for one: the spec
+  only sees the empty list. The parser is tested with examples instead.
+- **DHCP high availability with a second router isn't covered**, only that VyOS
+  accepts the settings, and neither is a DNS server that gets the updates.
+- **IPv6 from a provider isn't covered**: the DHCPv6 client of VyOS doesn't start in
+  a VM without a hardware UUID.
 - **LLDP neighbors and successful dynamic DNS updates aren't covered**, because
   they need a second machine or a provider. The parsers are tested with
   examples instead.
 - **Bonds with a partner, blocked bridge ports and devices behind a bridge
   aren't covered**, because they need a second machine or a loop. The parsers
   are tested with examples instead.
+- **A fixed speed, flow control and most offloads aren't covered**, because VyOS
+  rejects or ignores them with the virtual cards of the VM. The spec checks that the
+  form says so.
 - **Sensors, failing disks and addresses that SSH blocks aren't covered**,
   because the VM has none. The parsers are tested with examples instead.
 - **A traceroute with several hops isn't covered**, because QEMU's gateway
   answers for everything itself. The parser is tested with examples instead.
+- **Certificates of clients for the HTTPS API aren't covered**, because requiring them
+  would cut off the tests and the app.
 - **BGP/OSPF neighbor/peering behavior isn't exercised** - only
   config that doesn't need a peer that answers, and the live state without
   one. A real two-VM (or VM +

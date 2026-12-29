@@ -1,8 +1,23 @@
 import { describe, expect, it } from 'vitest'
 import { blankGlobalOptions, globalOptionsToOps, parseGlobalOptions } from './firewallGlobalOptions'
-import { groupNameError, groupToOps, memberError } from './firewallGroupForm'
+import {
+  blankGroupValues,
+  groupNameError,
+  groupToOps,
+  includeError,
+  intervalError,
+  memberError,
+  urlError,
+} from './firewallGroupForm'
 import { parseRulesets, parseZones, type RulesetRef } from './firewallParse'
-import { rulesetSettings, rulesetToOps, rulesetUsers } from './firewallRulesetForm'
+import {
+  conntrackProblems,
+  describeDefault,
+  guardsRouter,
+  rulesetSettings,
+  rulesetToOps,
+  rulesetUsers,
+} from './firewallRulesetForm'
 import type { GroupType, ZoneSettings } from './firewallTypes'
 import { blankZone, zoneDeleteWarning, zoneToOps } from './firewallZoneForm'
 
@@ -106,6 +121,60 @@ describe('rulesetToOps', () => {
   })
 })
 
+describe('describeDefault', () => {
+  it('says where a jump leads and what is logged', () => {
+    const rulesets = parseRulesets({
+      ipv4: {
+        input: { filter: { 'default-log': {} } },
+        name: { X: {}, Y: { 'default-action': 'jump', 'default-jump-target': 'X', 'default-log': {} } },
+      },
+    })
+    expect(rulesets.map(describeDefault)).toEqual(['accept, logged', 'drop', 'jump to X, logged'])
+  })
+})
+
+describe('guardsRouter', () => {
+  const jump = (target: string) => ({ rule: { '10': { action: 'jump', 'jump-target': target } } })
+  const firewall = {
+    zone: {
+      LAN: { from: { LOCAL: { firewall: { name: 'REPLIES' } }, WAN: { firewall: { name: 'THROUGH' } } } },
+      WAN: { 'default-firewall': { name: 'REST' } },
+      LOCAL: { 'local-zone': {}, from: { LAN: { firewall: { name: 'REQUESTS', 'ipv6-name': 'SIX' } } } },
+    },
+    ipv4: {
+      input: { filter: jump('A') },
+      forward: { filter: jump('THROUGH') },
+      name: { A: { 'default-action': 'jump', 'default-jump-target': 'B' }, B: jump('A'), THROUGH: {} },
+    },
+  }
+  const guards = (id: string, kind: RulesetRef['kind'] = 'custom', family: RulesetRef['family'] = 'ipv4') =>
+    guardsRouter(firewall, { id, kind, family })
+
+  it('finds what the traffic of the router passes', () => {
+    expect(['input', 'output', 'forward'].map((id) => guards(id, 'base'))).toEqual([true, true, false])
+    expect(['A', 'B', 'REPLIES', 'REQUESTS', 'REST'].map((id) => guards(id))).toEqual([true, true, true, true, true])
+    expect([guards('THROUGH'), guards('SIX'), guards('SIX', 'custom', 'ipv6')]).toEqual([false, false, true])
+    expect(guardsRouter(undefined, { id: 'X', kind: 'custom', family: 'ipv4' })).toBe(false)
+  })
+})
+
+describe('conntrackProblems', () => {
+  const stateful = { rule: { '10': { state: 'new' }, '20': {} } }
+  const problems = (firewall: object, id: string) => conntrackProblems(firewall, { id, kind: 'base', family: 'ipv4' })
+
+  it('names the rules that need tracking', () => {
+    const both = { ipv4: { input: { filter: stateful }, output: { filter: { 'disable-conntrack': {} } } } }
+    expect(problems(both, 'input')).toEqual([expect.stringMatching(/^Rules of input .* \(10\), .* in output\./)])
+    expect(problems(both, 'output')).toHaveLength(1)
+    expect(problems({ ipv4: { forward: { filter: { ...stateful, 'disable-conntrack': {} } } } }, 'forward')).toHaveLength(1)
+  })
+
+  it('is fine with what VyOS accepts', () => {
+    expect(problems({ ipv4: { forward: { filter: stateful }, output: { filter: { 'disable-conntrack': {} } } } }, 'forward')).toEqual([])
+    expect(problems({ ipv4: { input: { filter: stateful } }, ipv6: { input: { filter: { 'disable-conntrack': {} } } } }, 'input')).toEqual([])
+  })
+})
+
 describe('rulesetUsers', () => {
   const firewall = {
     zone: {
@@ -141,14 +210,61 @@ describe('rulesetUsers', () => {
 describe('groupToOps', () => {
   it('sets, changes and deletes only what differs', () => {
     const path = ['firewall', 'group', 'ipv6-network-group', 'NETS']
-    const before = { description: 'old', members: ['2001:db8:1::/48', '2001:db8:2::/48'] }
-    expect(groupToOps('ipv6-network-group', 'NETS', undefined, { description: '', members: ['2001:db8::/32'] })).toEqual([
+    const before = { ...blankGroupValues(), description: 'old', members: ['2001:db8:1::/48', '2001:db8:2::/48'] }
+    const members = ['2001:db8::/32']
+    expect(groupToOps('ipv6-network-group', 'NETS', undefined, { ...blankGroupValues(), members })).toEqual([
       { op: 'set', path: [...path, 'network'], value: '2001:db8::/32', additive: true },
     ])
-    expect(groupToOps('ipv6-network-group', 'NETS', before, { description: '', members: ['2001:db8:2::/48'] })).toEqual([
+    expect(groupToOps('ipv6-network-group', 'NETS', before, { ...before, description: '', members: ['2001:db8:2::/48'] })).toEqual([
       { op: 'delete', path: [...path, 'description'] },
       { op: 'delete', path: [...path, 'network'], value: '2001:db8:1::/48' },
     ])
+  })
+
+  it('leaves out what another type had in the form', () => {
+    const values = { ...blankGroupValues(), members: ['x'], includes: ['A'], url: 'https://example.com/a', interval: '4h' }
+    expect(groupToOps('dynamic-address-group', 'D', undefined, values)).toEqual([
+      { op: 'set', path: ['firewall', 'group', 'dynamic-group', 'address-group', 'D'] },
+    ])
+    expect(groupToOps('remote-group', 'R', undefined, values)).toEqual([
+      { op: 'set', path: ['firewall', 'group', 'remote-group', 'R', 'url'], value: 'https://example.com/a' },
+      { op: 'set', path: ['firewall', 'group', 'remote-group', 'R', 'interval'], value: '4h' },
+    ])
+    expect(groupToOps('domain-group', 'N', undefined, values)).toHaveLength(1)
+    expect(groupToOps('port-group', 'P', undefined, values)[1]).toEqual({
+      op: 'set',
+      path: ['firewall', 'group', 'port-group', 'P', 'include'],
+      value: 'A',
+      additive: true,
+    })
+  })
+})
+
+describe('what remote and nested groups need', () => {
+  it('finds groups that would include themselves', () => {
+    const groups = [
+      { name: 'A', includes: ['B'] },
+      { name: 'B', includes: ['C'] },
+      { name: 'C', includes: [] },
+      { name: 'D', includes: ['B', 'C'] },
+    ]
+    expect(includeError('C', 'C', groups)).toBe('It would include itself.')
+    expect(includeError('C', 'A', groups)).toBe('It would include itself.')
+    expect(includeError('A', 'NONE', groups)).toMatch(/no such group/)
+    // Twice is fine, and a circle of others must not hang.
+    expect(includeError('A', 'D', groups)).toBeUndefined()
+    expect(includeError('X', 'Y', [{ name: 'Y', includes: ['Z'] }, { name: 'Z', includes: ['Y'] }])).toBeUndefined()
+  })
+
+  it('checks the address and the interval of a list', () => {
+    for (const url of ['', 'https://example.com/a?b=c&d=e', 'http://bob:p%40ss@example.com/a', 'http://[2001:db8::1]/a']) {
+      expect(urlError(url)).toBeUndefined()
+    }
+    for (const url of ['ftp://example.com/a', 'example.com', "https://example.com/a'b", 'https://••••••••@example.com/a']) {
+      expect(urlError(url)).toBeTypeOf('string')
+    }
+    for (const interval of ['', '60', '4h', '1h30m', '4w']) expect(intervalError(interval)).toBeUndefined()
+    for (const interval of ['59', '30s', '5w', '4 h', '1x', 'h']) expect(intervalError(interval)).toBeTypeOf('string')
   })
 })
 
@@ -170,6 +286,9 @@ describe('memberError', () => {
   it('knows the names VyOS rejects', () => {
     expect(groupNameError('address-group', '_a.b')).toBeUndefined()
     expect(groupNameError('address-group', 'a b')).toBeTypeOf('string')
+    expect(groupNameError('remote-group', 'a+b')).toBeTypeOf('string')
+    expect(groupNameError('dynamic-address-group', '-a')).toBeUndefined()
+    expect(groupNameError('dynamic-ipv6-address-group', '-a')).toBeTypeOf('string')
     expect(groupNameError('domain-group', '1a')).toMatch(/not starting with a digit/)
   })
 })
@@ -179,11 +298,18 @@ describe('global options', () => {
     const saved = parseGlobalOptions({
       'global-options': { 'all-ping': 'enable', 'state-policy': { invalid: { action: 'drop', log: {} } }, timeout: {} },
     })
-    expect(saved).toEqual({ ...blankGlobalOptions, allPing: 'enable', invalidAction: 'drop' })
+    expect(saved).toEqual({ ...blankGlobalOptions, hasMaxmindKey: false, allPing: 'enable', invalidAction: 'drop', invalidLog: true })
     expect(globalOptionsToOps(saved, { ...saved, allPing: '', synCookies: 'disable', establishedAction: 'accept' })).toEqual([
       { op: 'delete', path: ['firewall', 'global-options', 'all-ping'] },
       { op: 'set', path: ['firewall', 'global-options', 'syn-cookies'], value: 'disable' },
       { op: 'set', path: ['firewall', 'global-options', 'state-policy', 'established', 'action'], value: 'accept' },
+    ])
+  })
+
+  it('deletes the offload node, which VyOS rejects without its flowtable', () => {
+    const saved = parseGlobalOptions({ 'global-options': { 'state-policy': { offload: { 'offload-target': 'FT' } } } })
+    expect(globalOptionsToOps(saved, { ...saved, offloadTarget: '' })).toEqual([
+      { op: 'delete', path: ['firewall', 'global-options', 'state-policy', 'offload'] },
     ])
   })
 })

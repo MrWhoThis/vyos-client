@@ -70,6 +70,11 @@ To test against a **real VyOS router** instead of `mock-vyos`, set
 docker compose up vyos-client --no-deps --build
 ```
 
+If the router still has its self-signed certificate, `.env` also needs
+`VYOS_API_INSECURE_SKIP_VERIFY=true`. Do that only with a test router in a
+network you trust, see
+[security.md](security.md#the-connection-to-the-vyos-api).
+
 `.env` is gitignored (`.env.example` is the tracked template) — never
 commit real secrets into it.
 
@@ -114,7 +119,7 @@ cd backend
 LISTEN_ADDR=:9443 \
 VYOS_API_URL=http://127.0.0.1:8443 \
 VYOS_API_KEY=dev-key \
-SESSION_SECRET=dev-secret-at-least-32-bytes-long \
+SESSION_SECRET="$(openssl rand -hex 32)" \
 go run ./cmd/vyos-client
 ```
 
@@ -174,6 +179,10 @@ in `frontend/src/components/` and describe their props themselves.
   them too. If a page shows entries of the configuration, add their paths to
   the table in [searchEntries.ts](../frontend/src/lib/searchEntries.ts):
   otherwise the search opens them in the Config Tree.
+- An area with many rare pages has a tab "More" with a `UsageList` of them.
+  They are in `MORE_PAGES` in [areaTabs.ts](../frontend/src/pages/areaTabs.ts),
+  and `MoreLayout` gives each a title and the way back
+  ([example](../frontend/src/pages/system/MorePage.tsx)).
 - `LoadState` shows the loader or the error until there is data. Don't
   return early on an error: that would throw away what is being typed.
 - `DataTable` shows the list. The first column is the name. Put a short
@@ -182,7 +191,7 @@ in `frontend/src/components/` and describe their props themselves.
   filter if there can be thousands of rows
   ([example](../frontend/src/components/RoutesTable.tsx)).
 - `RowAction` and `DeleteAction` are the buttons of a row. A row queued
-  for deletion has no edit button. If deleting it can lock the user out,
+  for deletion has no edit button. `DisableAction` disables or enables a row. If deleting it can lock the user out,
   pass a `warning` to `DeleteAction` and `EntryPage`: they then ask first.
 - `EntryCards` shows a card for each entry, with an `embedded` `DataTable`
   inside. Name and options of the entry have a drawer, and each row has one
@@ -214,6 +223,12 @@ in `frontend/src/components/` and describe their props themselves.
 - `EntryList` is a section with a table and `EntryDrawer` the form of its
   entries, for lists that need nothing special
   ([example](../frontend/src/pages/vpn/IpsecCryptoPage.tsx)).
+- `InterfaceForm` is the drawer of all types of interfaces, and
+  `InterfaceOptionFields` the groups of options that most of them share, such as
+  MSS, IPv4 and IPv6. `DhcpClientFields` are those for DHCP and prefixes from a
+  provider. They are read and queued by
+  [interfaceOptions.ts](../frontend/src/lib/interfaceOptions.ts), see
+  [wireguardForm.ts](../frontend/src/lib/wireguardForm.ts).
 - `CommitProblems` says why VyOS would reject the queued changes, when no single
   form can know it ([example](../frontend/src/pages/loadbalancing/HaproxyPage.tsx)).
 - `InstantAction` is for what doesn't wait for a commit, such as deleting
@@ -284,6 +299,8 @@ in `frontend/src/components/` and describe their props themselves.
 | `EntriesField` | several entries with a few fields each, such as next hops |
 | `SecretField` | passwords and keys; `required` if it can only be replaced |
 | `CheckField` | on or off |
+| `CheckGroupField` | any number of a few fixed values |
+| `FlagSelectField` | flags in the configuration that exclude each other, as one choice |
 
 - Lists are part of the form and are queued with it. Everything can be
   entered in one go, also for a new entry.

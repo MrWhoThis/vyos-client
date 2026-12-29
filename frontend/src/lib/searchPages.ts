@@ -1,39 +1,64 @@
 import { menuItems } from '../components/menu'
-import { AREA_TABS, SERVICE_PAGES } from '../pages/areaTabs'
+import { AREA_TABS, MORE_PAGES, SERVICE_PAGES } from '../pages/areaTabs'
 import type { SearchItem } from './search'
 
 /** Other words that people look for, where the page has a different name. */
 export const OTHER_WORDS: Record<string, string> = {
   '/interfaces/live': 'link speed traffic',
   '/interfaces/neighbors': 'arp ndp devices mac',
-  '/interfaces/ethernet': 'vlan port',
-  '/interfaces/bonding': 'lag lacp link aggregation',
+  '/interfaces/ethernet':
+    'vlan port wan dhcp client prefix delegation speed duplex flow control offload gro tso ring buffer interrupt coalescing network card nic ethtool mirror redirect proxy arp source validation',
+  '/interfaces/bonding': 'lag lacp link aggregation arp monitor evpn multihoming',
+  '/interfaces/bridge': 'switch vlan trunk access port tagged untagged native isolated stp spanning tree bpdu guard igmp snooping',
+  '/interfaces/wireguard': 'vpn tunnel peer wg qr code',
+  '/interfaces/openvpn': 'vpn tunnel server client site-to-site vtun ovpn provider totp mfa push route',
+  '/interfaces/pppoe': 'internet access dsl fiber provider dial-up wan',
+  '/interfaces/more/tunnels': 'gre gretap ipip sit 6in4 ip6gre erspan ipv6 tunnel broker hurricane electric',
+  '/interfaces/more/vti': 'virtual tunnel interface ipsec route-based vpn',
+  '/interfaces/more/loopback': 'lo router id',
   '/protocols/live': 'routing table',
-  '/firewall/groups': 'aliases',
+  '/protocols/static': 'default route gateway routing tables',
+  '/firewall/rulesets': 'rules connection state rate limit log countries geoip asn',
+  '/firewall/groups': 'aliases block list url remote dynamic nested port knocking',
+  '/firewall/global-options': 'state policy redirects reverse path rp_filter timeouts conntrack geoip country database maxmind resolver',
   '/nat/source': 'masquerade snat',
-  '/nat/destination': 'port forwarding dnat',
+  '/nat/destination': 'port forwarding dnat load balancing redirect hairpin',
   '/nat/static': 'one-to-one 1:1',
+  '/nat/nat66': 'ipv6 nptv6 npt prefix translation masquerade',
+  '/nat/nat64': 'ipv6 only dns64 jool ipv4 translation',
   '/nat/translations': 'conntrack sessions connections',
   '/policy/local-route': 'policy based routing pbr',
+  '/policy/routes': 'policy based routing pbr vpn second line provider devices split tunnel table',
   '/qos/policies': 'traffic shaping bandwidth limit',
   '/high-availability/vrrp': 'failover cluster',
+  '/high-availability/virtual-servers': 'load balancer keepalived ipvs lvs',
   '/load-balancing/wan': 'multi-wan failover',
   '/load-balancing/haproxy': 'reverse proxy',
   '/pki/certificates': 'ssl tls acme lets encrypt',
-  '/service/dhcp-server/networks': 'reservations static mappings',
+  '/service/dhcp-server/networks':
+    'reservations static mappings network boot pxe tftp unifi wpad static routes high availability failover names in dns',
+  '/service/dhcp-server/classes': 'pxe uefi bios vendor class option 82 circuit id',
+  '/service/dhcp-server/dns-updates': 'ddns dynamic dns tsig key rfc 2136',
   '/service/dhcp-server/leases': 'devices',
   '/service/dhcp-relay': 'dhcpv6 relay',
-  '/service/dns-forwarding': 'dns resolver',
+  '/service/dns-forwarding/settings': 'dns resolver name servers cache dns64',
+  '/service/dns-forwarding/records': 'local dns names a aaaa cname mx txt srv ptr wildcard authoritative zone',
   '/service/https': 'api keys',
   '/service/monitoring': 'prometheus zabbix exporter network events',
   '/system/general': 'host name dns servers time zone',
   '/system/hardware': 'temperature sensors fans disks',
-  '/system/users': 'passwords ssh keys accounts',
-  '/system/syslog': 'logging',
+  '/system/users': 'passwords ssh keys accounts one-time codes otp totp mfa two-factor 2fa',
+  '/system/syslog': 'logging tls marker console',
   '/system/history': 'commits revisions undo restore changes',
   '/system/backup': 'download export restore',
   '/system/power': 'reboot restart shutdown rollback',
   '/system/images': 'update upgrade vyos version',
+  '/system/more/tasks': 'cron crontab scheduler scripts jobs',
+  '/system/more/commit-archive': 'backup copy upload scp sftp git revisions config management',
+  '/system/more/login': 'banner motd operators session timeout auto logout',
+  '/system/more/remote-login': 'aaa authentication central users',
+  '/system/more/options':
+    'sysctl kernel parameters proxy keyboard layout watchdog kdump performance tuned serial console lcd fips hugepages logrotate mitigations',
   '/diagnostics/connections': 'conntrack sessions',
 }
 
@@ -45,7 +70,12 @@ const page = (area: string | undefined, name: string, to: string): SearchItem =>
   to,
 })
 
-const tabs = Object.values(AREA_TABS).flat()
+const tabs = [
+  ...Object.values(AREA_TABS).flat(),
+  ...Object.values(MORE_PAGES)
+    .flat()
+    .map(({ to, title }) => ({ to, label: title })),
+]
 
 /** Every page of the menu and its tabs. */
 export const searchPages: SearchItem[] = menuItems.flatMap(({ to, label }) => {

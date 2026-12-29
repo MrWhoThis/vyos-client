@@ -1,17 +1,17 @@
 import { Alert, Badge, Button, Group, Text } from '@mantine/core'
 import IconGripVertical from '@tabler/icons-react/icons/IconGripVertical'
-import { useMemo, useRef, useState, type DragEvent } from 'react'
+import { useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import { useQueuedConfig } from '../../hooks/useQueuedConfig'
 import { hitsColumn, useRuleHits } from '../../hooks/useRuleHits'
 import { child } from '../../lib/configTree'
-import { parseRulesets, rulePath, rulesetPath, type RulesetRef } from '../../lib/firewallParse'
+import { parseRules, parseRulesets, rulePath, rulesetPath, rulesetTitle, type RulesetRef } from '../../lib/firewallParse'
 import { isMoveQueued, reorderRuleOps } from '../../lib/firewallRuleForm'
-import { defaultActionOf, guardsRouter } from '../../lib/firewallRulesetForm'
-import { FAMILY_LABELS, type FirewallRule } from '../../lib/firewallTypes'
+import { defaultActionOf } from '../../lib/firewallRulesetForm'
+import type { FirewallRule } from '../../lib/firewallTypes'
 import { MASK_PLACEHOLDER } from '../../lib/masking'
 import { startsWith, type Queued } from '../../lib/queuedRows'
-import { summarizeConditions, summarizeMatch } from '../../lib/ruleSummary'
+import { summarizeConditions, summarizeDestination, summarizeEffects, summarizeSource } from '../../lib/ruleSummary'
 import { getFirewallHits } from '../../lib/vyosApi'
 import { queueChanges, usePendingChangesStore } from '../../store/pendingChanges'
 import DataTable, { type Column } from '../DataTable'
@@ -21,40 +21,56 @@ import { HitsButton, HitsNote } from '../RuleHits'
 import Section from '../Section'
 import RuleForm from './RuleForm'
 
-const ACTION_COLORS: Record<string, string> = { accept: 'green', drop: 'red', reject: 'red', jump: 'blue' }
+const ACTION_COLORS: Record<string, string> = { accept: 'green', drop: 'red', reject: 'red', jump: 'blue', route: 'blue' }
 
-const columns: Column<FirewallRule>[] = [
-  {
-    label: 'Action',
-    render: ({ action, jumpTarget }) => (
+const actionColumn = (describeTarget: RuleListProps['describeTarget']): Column<FirewallRule> => ({
+  label: 'Action',
+  render: (rule) => {
+    const effects = summarizeEffects(rule)
+    const target = describeTarget?.(rule)
+    const action = rule.action ?? (describeTarget ? (target ? 'route' : 'continue') : 'none')
+    return (
       <>
-        <Badge color={ACTION_COLORS[action ?? ''] ?? 'gray'} miw="max-content">
-          {action ?? 'none'}
+        <Badge color={ACTION_COLORS[action] ?? 'gray'} miw="max-content">
+          {action}
         </Badge>
-        {jumpTarget && (
+        {rule.jumpTarget && (
           <Text span size="xs" ff="monospace">
-            {jumpTarget}
+            {rule.jumpTarget}
+          </Text>
+        )}
+        {target}
+        {effects && (
+          <Text span size="xs" c="dimmed" ff="text">
+            {effects}
           </Text>
         )}
       </>
-    ),
+    )
   },
+})
+
+const columns: Column<FirewallRule>[] = [
   { label: 'Description', render: (rule) => rule.description },
   { label: 'Protocol', render: (rule) => rule.protocol ?? 'all', mono: true },
-  { label: 'Source', render: (rule) => summarizeMatch(rule.source), mono: true },
-  { label: 'Destination', render: (rule) => summarizeMatch(rule.destination), mono: true },
-  { label: 'Conditions', render: (rule) => summarizeConditions(rule.raw) },
+  { label: 'Source', render: summarizeSource, mono: true },
+  { label: 'Destination', render: summarizeDestination, mono: true },
+  { label: 'Conditions', render: summarizeConditions },
 ]
 
 interface RuleListProps {
   rulesetRef: RulesetRef
   /** Whether the whole ruleset is queued for deletion. */
   deleted: boolean
+  /** Warnings if changing or deleting a rule can cut off the access to this app. */
+  lockout?: { edit: string; delete: string }
+  /** For policy routes: where a rule sends the traffic, if anywhere. */
+  describeTarget?: (rule: FirewallRule) => ReactNode
 }
 
-/** The rules of a ruleset in the order VyOS checks them. */
-export default function RuleList({ rulesetRef, deleted }: RuleListProps) {
-  const { rows, node, isFetching } = useQueuedConfig('firewall')
+/** The rules of a ruleset or a policy route in the order VyOS checks them. */
+export default function RuleList({ rulesetRef, deleted, lockout, describeTarget }: RuleListProps) {
+  const { rows, node, isFetching } = useQueuedConfig(rulesetPath(rulesetRef)[0])
   const hits = useRuleHits(['firewall-hits'], getFirewallHits)
   const changes = usePendingChangesStore((s) => s.changes)
   const [form, setForm] = useState<{ rule?: FirewallRule }>()
@@ -64,14 +80,14 @@ export default function RuleList({ rulesetRef, deleted }: RuleListProps) {
   const notice = useRef<HTMLDivElement>(null)
 
   const { family, kind, id } = rulesetRef
-  const name = `${FAMILY_LABELS[family]} ruleset ${id}`
+  const name = rulesetTitle(rulesetRef)
   const { rules, ruleset, committed } = useMemo(() => {
     const ref = { family, kind, id }
     const find = (firewall: unknown) =>
       parseRulesets(firewall).find((other) => other.family === family && other.kind === kind && other.id === id)
     return {
       rules: rows(
-        (firewall) => find(firewall)?.rules ?? [],
+        (config) => parseRules(family, rulesetPath(ref).slice(1).reduce(child, config)),
         (rule) => rulePath(ref, rule.number),
       ),
       ...node(
@@ -95,7 +111,8 @@ export default function RuleList({ rulesetRef, deleted }: RuleListProps) {
   const indexes = new Map(shown.map((rule, index) => [rule.number, index]))
   const indexOf = (rule: FirewallRule) => indexes.get(rule.number) ?? 0
 
-  // VyOS only counts for what is committed.
+  // VyOS only counts for what is committed. There is no ruleset for a policy
+  // route: VyOS counts its hits, but looks for them in the wrong place.
   const canCount = committed.ruleset !== undefined && !deleted
   const showsHits = canCount && !moved && hits.data !== undefined
   const rulesetHits = showsHits ? hits.data?.rulesets[rulesetPath(rulesetRef).slice(1).join(' ')] : undefined
@@ -108,13 +125,12 @@ export default function RuleList({ rulesetRef, deleted }: RuleListProps) {
   const defaultRow: FirewallRule[] = showsDefault
     ? [
         {
+          family,
           number: 'default',
           action: defaultActionOf(ruleset),
           jumpTarget: ruleset.defaultJumpTarget,
           disabled: false,
-          log: false,
-          source: { other: false },
-          destination: { other: false },
+          raw: ruleset.defaultLog ? { log: {} } : {},
         },
       ]
     : []
@@ -190,7 +206,7 @@ export default function RuleList({ rulesetRef, deleted }: RuleListProps) {
     ),
   }
 
-  const shownColumns: Column<FirewallRule>[] = [numberColumn, ...columns]
+  const shownColumns: Column<FirewallRule>[] = [numberColumn, actionColumn(describeTarget), ...columns]
   if (rulesetHits) shownColumns.push(hitsColumn(rulesetHits))
 
   const addButton = (
@@ -202,7 +218,7 @@ export default function RuleList({ rulesetRef, deleted }: RuleListProps) {
   return (
     <Section
       title="Rules"
-      help={`They are checked from top to bottom, and the first match decides. Drag a rule by its handle or use the arrows to move it: it gets a new number.${
+      help={`They are checked from top to bottom, and ${kind === 'policy' ? 'end with the first match that has an action or a routing table' : 'the first match decides'}. Drag a rule by its handle or use the arrows to move it: it gets a new number.${
         kind === 'custom' ? ' Its hits are the sum for everything that uses this ruleset.' : ''
       }`}
       action={
@@ -263,16 +279,12 @@ export default function RuleList({ rulesetRef, deleted }: RuleListProps) {
                 path={rulePath(rulesetRef, rule.number)}
                 target={target}
                 disabled={moved}
-                warning={
-                  guardsRouter(rulesetRef)
-                    ? 'You can lose access to the router, including this app, if this rule lets you in. Use Safe apply for the commit.'
-                    : undefined
-                }
+                warning={lockout?.delete}
               />
             </>
           )
         }}
-        empty="No rules yet. The default action applies to all traffic."
+        empty={`No rules yet. ${kind === 'policy' ? 'All traffic takes the normal route.' : 'The default action applies to all traffic.'}`}
         emptyAction={addButton}
       />
       {showsHits && (
@@ -283,7 +295,15 @@ export default function RuleList({ rulesetRef, deleted }: RuleListProps) {
         </HitsNote>
       )}
 
-      {form && <RuleForm rulesetRef={rulesetRef} rule={form.rule} rules={rules} onClose={() => setForm(undefined)} />}
+      {form && (
+        <RuleForm
+          rulesetRef={rulesetRef}
+          rule={form.rule}
+          rules={rules}
+          warning={lockout?.edit}
+          onClose={() => setForm(undefined)}
+        />
+      )}
     </Section>
   )
 }

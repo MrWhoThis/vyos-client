@@ -12,6 +12,8 @@ const sensitiveLeafNames = new Set(
 )
 
 const sensitivePaths = sensitiveFields.sensitivePaths.map((path) => normalize(path).split(' '))
+const sensitiveUrlPaths = sensitiveFields.sensitiveUrlPaths.map((path) => normalize(path).split(' '))
+const publicValuePaths = sensitiveFields.publicValuePaths.map((path) => normalize(path).split(' '))
 
 const sensitiveKeyPatterns = sensitiveFields.sensitiveKeyPatterns.map((pattern) => normalize(pattern))
 
@@ -40,10 +42,10 @@ export function isSensitiveIdentifier(name: string): boolean {
   return sensitiveKeyPatterns.some((pattern) => normalized.includes(pattern))
 }
 
-/** Whether `path` ends like one of the sensitivePaths in
+/** Whether `path` ends like one of `ends`, which are from
  * shared/sensitive-fields.json. */
-function endsWithSensitivePath(path: string[]): boolean {
-  return sensitivePaths.some((end) => {
+function endsLike(path: string[], ends: string[][]): boolean {
+  return ends.some((end) => {
     const start = path.length - end.length
     return start >= 0 && end.every((name, i) => name === '*' || name === normalize(path[start + i]))
   })
@@ -56,19 +58,25 @@ function endsWithSensitivePath(path: string[]): boolean {
  * variables, labels, sysctl parameters, ...) whose own identifier -
  * the second-to-last path segment - looks sensitive. */
 export function isMaskedPath(path: string[]): boolean {
-  if (isSensitivePath(path) || endsWithSensitivePath(path)) return true
-  if (path.length < 2 || path[path.length - 1] !== 'value') return false
+  if (isSensitivePath(path) || endsLike(path, sensitivePaths) || endsLike(path, sensitiveUrlPaths)) return true
+  if (path.length < 2 || path[path.length - 1] !== 'value' || endsLike(path, publicValuePaths)) return false
   return isSensitiveIdentifier(path[path.length - 2])
 }
 
-/** Whether `op` contains a secret, so that it must not be stored. */
+/** Whether `op` contains a secret, so that it must not be stored. A URL only
+ * does with a user name or password. */
 export function carriesSecret(op: { path: string[]; value?: string }): boolean {
-  return !!op.value && isMaskedPath(op.path)
+  return !!op.value && isMaskedPath(op.path) && !(endsLike(op.path, sensitiveUrlPaths) && !op.value.includes('@'))
 }
 
 /** Returns value unchanged if path isn't masked, or the mask
- * placeholder if it is (see isMaskedPath). Mirrors mask.Value in the
- * Go backend. */
+ * placeholder if it is (see isMaskedPath). Of a URL, only the user name and
+ * password are replaced. Mirrors mask.Value in the Go backend. */
 export function maskValue(path: string[], value: string): string {
+  if (endsLike(path, sensitiveUrlPaths)) {
+    if (!value.includes('@')) return value
+    const [, scheme, address] = /^([a-z][a-z0-9+.-]*:\/\/).*@([^@]*)$/is.exec(value) ?? []
+    if (scheme) return `${scheme}${MASK_PLACEHOLDER}@${address}`
+  }
   return isMaskedPath(path) ? MASK_PLACEHOLDER : value
 }

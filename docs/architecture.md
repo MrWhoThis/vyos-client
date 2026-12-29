@@ -63,7 +63,10 @@ recording since it shapes the auth model:
   verifying it directly turns out to be possible, and is what
   `AUTH_MODE=vyos-users` (the default) actually does; see
   [security.md](security.md#why-not-vyos-login-credentials) for the full
-  reasoning, both approaches, and their trade-offs.
+  reasoning, both approaches, and their trade-offs. While VyOS starts, its
+  API answers before the configuration is loaded, and every user looks
+  missing. Each login therefore first checks that `service https` exists,
+  and otherwise fails with a 503 that doesn't count as a failed attempt.
 - There is no endpoint that runs any op-mode command. Each has a fixed
   purpose: `/show` only runs what begins with "show" on the CLI. Some of the
   endpoints that this app uses are missing in the API reference of VyOS:
@@ -193,6 +196,14 @@ Rollback there additionally asks for a
 confirmation before the request is even sent, since (unlike the bar's own
 version) there's no committed-changes list to review first.
 
+### One-time codes
+
+The secret of a user is created in the browser (`frontend/src/lib/otp.ts`) and
+shown once as a QR code. Like a password, it is only sent with the commit and
+never stored in the browser. It can only be queued after a code from the
+authenticator app was entered, which the browser checks itself. For this, it
+needs the page over HTTPS.
+
 ### History
 
 VyOS archives the configuration after each commit, numbered from 0, the
@@ -208,6 +219,9 @@ from `show system commit`, and can restore one:
   its own file `/config/archive/config.boot.N.gz`, with the same
   commit-confirm timer as a commit. The configuration never reaches the
   browser.
+- After `commit-revisions` was lowered, VyOS still lists the older revisions,
+  but the files with these numbers are gone or belong to other commits.
+  `vyos.ShowRevisions` leaves them out.
 - All numbers shift with each commit. Requests therefore contain the time of
   the revision and of the newest one in the list that the user has seen, and
   the backend answers 409 if they don't match the current list.
@@ -258,7 +272,8 @@ different VyOS REST endpoints and never conflated:
 - **Operational data** (`GET /api/system/info`, `/api/system/resources`,
   `/api/interfaces`, `/api/neighbors/{family}`, `/api/routes`,
   `/api/dhcp/leases`, `/api/dhcpv6/leases`, `/api/dhcp/client-leases`,
-  `/api/container/states`, `/api/vpn/ipsec/tunnels`,
+  `/api/container/states`, `/api/vpn/ipsec/tunnels`, `/api/interfaces/wireguard`,
+  `/api/interfaces/openvpn`,
   `/api/vpn/users/{server}` and others) — what's
   actually *running*, via VyOS's `/show` op-mode endpoint
   (`vyos.Client.Show`) and its
@@ -326,24 +341,27 @@ update-check url` each time. The app itself doesn't contact it. What VyOS
 prints about a failure can contain that address and a password in it, so the
 backend replaces it with a message of its own.
 
-### Dashboard hints
+### Problems below every page
 
-"Needs attention" on the Dashboard (`useHints.ts`) has no rules of its own. What
+The red bar "… need attention" (`NeedsAttention.tsx`, `useHints.ts`) is part of
+the layout, so its states are queried on every page. It has no rules of its own. What
 counts as a problem is decided by the functions in `frontend/src/lib/` that also
 color the states on the pages, so that a hint and its page never disagree.
 
+- It starts when the first page has loaded its own data (`usePageSettled.ts`),
+  because older versions of VyOS answer one request after the other.
 - It asks for a state only if the committed configuration has something to
   check, and only with commands that VyOS answers fast. The result of a disk
   check is used if the user has run one, but never requested.
 - A problem has to be in two answers in a row, at least 10 seconds apart: right
   after a commit, much is still starting. So the first hints can take one refresh
   interval to appear. With auto-refresh off, the second answer only comes when
-  the Dashboard is opened again or after a commit. `store/hints.ts` keeps this
-  in memory while other pages are open.
+  a page asks for the same state again or after a commit. `store/hints.ts` keeps
+  this in memory.
 - Errors of interfaces count from the first answer after the app was opened. The
   recording of the throughput (below) compares them on every page.
-- If a state can't be loaded, its hints disappear and a line names it. The
-  Dashboard never says that everything is fine.
+- If a state can't be loaded, its hints disappear, and a line on the
+  Dashboard names it. The app never says that everything is fine.
 
 ### Dashboard live charts: bytes/sec is derived client-side
 
@@ -449,11 +467,164 @@ never at the live-chart cadence.
   interface. VyOS also puts the name into a shell command, so the backend only
   accepts what can be the name of an interface (`vyos.IsInterfaceName`). It is
   one request per interface, sent only while its drawer is open.
+- `GET /api/interfaces/{name}/card` says which speeds, offloads and ring buffers the
+  network card of a port has, from `show interfaces ethernet <name> physical` and
+  `... physical offload`. The drawer of the port offers only those. VyOS refuses to
+  fix the speed with some drivers whatever the card says, so `ethernet_card.go` has
+  the same list. What the card can do with interrupts isn't known.
 - `GET /api/dhcp/client-leases` has what the router itself got from DHCP
   servers. It reads the text of `show dhcp client leases`, once a minute at
   most and only while the drawer of an interface with DHCP is open.
 - `GET /api/bridges/macs` asks for each configured bridge in turn, and the
   frontend only sends it if there is one.
+
+### WireGuard
+
+- The browser creates all keys with Web Crypto (X25519, see
+  `frontend/src/lib/wireguardKeys.ts`). The private key of a device is only in
+  the window that shows its configuration: only the public key is queued.
+  Browsers offer Web Crypto only with HTTPS. Without it, or if X25519 is
+  missing, the form asks for a public key instead.
+- `GET /api/interfaces/wireguard` asks for each interface in turn with `show
+  interfaces wireguard <name> summary`. That is the only command with the time of
+  the last handshake that works on all supported versions, and it hides the
+  private and preshared keys itself. The backend passes on only public keys,
+  times and traffic. 2025.11 prints the output of `wg show`, later versions one of
+  their own.
+- The public key of an interface comes from there too. For a queued private key,
+  which the router doesn't have yet, the browser derives it.
+- WireGuard has no connections, only handshakes, about every two minutes while
+  there is traffic. After three minutes without one, a peer is "Not connected",
+  which is normal for a phone. Only a peer with an address and a keepalive can be
+  "Down", because the router then keeps trying.
+- VyOS accepts the same allowed address for two peers, but WireGuard gives it only
+  to the last one, so the form warns.
+
+### OpenVPN
+
+- `frontend/src/lib/openvpnForm.ts` says which options each mode has. Another mode
+  drops those that only the old one has, and with a server also its clients.
+- `GET /api/interfaces/openvpn` lists the clients of the servers, from `show
+  interfaces openvpn server`. 2025.11 calls it `show openvpn server` and answers the
+  other one with nothing. OpenVPN writes the list every 30 seconds. Names and
+  addresses are personal data and never in the log.
+- VyOS has no state for the other modes. The interface of a client is only up while it
+  is connected, but OpenVPN notices a lost server only after the keepalive time. With
+  `persistent-tunnel` it stays up, and that of a site-to-site tunnel always is. The
+  pages then say "Unknown".
+- VyOS accepts some settings that OpenVPN doesn't start with, such as a login outside
+  of the client mode or a `server bridge` without a gateway. The form treats them as
+  errors. An empty `authentication` still asks for a login, so it is removed as a whole.
+- For a single client, VyOS writes IPv6 addresses and networks into the options for
+  IPv4. The form warns.
+- Without a MAC address, so with `device-type tun`, some options of IPv6 addresses make
+  the commit crash. The form doesn't offer them there.
+- 2025.11 has no `mtu`, `ip-version` and `data-ciphers-fallback`. Later versions need the
+  last one for a site-to-site tunnel with certificates.
+
+### Bridges, bonds and network cards
+
+- On a VLAN-aware bridge, VyOS takes VLAN 1 away from every member that has no
+  `native-vlan` or `allowed-vlan`, so it carries nothing. The bridge itself always is in
+  VLAN 1. The form therefore puts members into VLAN 1 when the bridge becomes
+  VLAN-aware, and warns about addresses that no member leads to.
+- VyOS rejects VLANs of members and `vif` without `enable-vlan`. Switching it off
+  removes the VLANs of the members with it.
+- The kernel accepts less than VyOS: `max-age` from 6, and with STP a
+  `forwarding-delay` from 2 to 30. Other values make the commit crash.
+- A bond checks its members either by their link or with ARP. VyOS sets
+  `mii-mon-interval` at every commit that changes the bond, which stops ARP, but starts
+  ARP only when the bond is created or its mode changes.
+- VyOS accepts offloads and interrupt options that the card doesn't have, with a
+  warning that the API only returns as text. It rejects speeds, flow control and ring
+  buffers. An empty `ring-buffer` or `interrupt-coalescing` is checked too, so they are
+  deleted with their last value.
+- 2025.11 has no `interrupt-coalescing`, `switchdev`, `offload rx` and
+  `disable-learning`.
+
+### Internet access
+
+- The options of DHCP, DHCPv6 and prefix delegation are the same for all types of
+  interfaces and VLANs: `frontend/src/lib/interfaceOptions.ts` reads and queues
+  them, and `DhcpClientFields` shows them.
+- VyOS has no command for a delegated prefix. `frontend/src/lib/delegatedPrefix.ts`
+  finds the addresses that the networks got from it: those that the live data has
+  and the configuration doesn't.
+- The interface of a PPPoE connection only exists while it is connected. With
+  `connect-on-demand` it always exists, with a placeholder address until there is
+  traffic. VyOS makes it anew for each connection, so it is up since the
+  connection began. The routing service of 2025.11 often misses that the interface
+  was renamed from `ppp0`. Then the page shows no time. None of this needs the log of the
+  connection, which contains the user name.
+- DHCPv6 gives no default route, only router advertisements do, and VyOS ignores
+  them without `ipv6 address autoconf`. With PPPoE, 2025.11 also has no IPv6 at all
+  without a node below `ipv6`. The form warns about both.
+- VyOS accepts a part (`sla-id`) that is too large for the prefix. The client then
+  cuts it off, so that two networks can get the same one. The provider can also
+  give more than was asked for, so this is only a warning.
+
+### DHCP server
+
+- The options for devices are the same for a network, subnet, range, reservation and
+  client class: `frontend/src/lib/dhcpOptions.ts` reads and queues them, and
+  `DhcpOptionFields` shows them. `Dhcpv6OptionFields` is the same for DHCPv6.
+- The most specific place wins: reservation, range, subnet, network and only then the
+  client class. A boot file is sent twice, in the header and as option 67. In the
+  header the class wins, so devices get two different files if the network has one too.
+- Devices that get static routes take the default route from them. VyOS adds it only if
+  the default router is set in the same place, so the form warns.
+- VyOS accepts several settings that don't work, and the pages warn about them: with
+  a listen address the server only answers relays, a range loses its client class if
+  an address in it is excluded, and a wrong source address of the high availability
+  keeps the whole server from starting.
+- Updates of a DNS server are on as soon as there is a `dynamic-dns-update` node. A
+  zone only matches with a dot at the end of its name, which the app adds. A zone
+  without a DNS server stops all updates.
+- VyOS rejects a server whose networks or client classes are all disabled, or that uses
+  a class or key that doesn't exist. `dhcpServerProblems.ts` finds this in the queue.
+- 2025.11 has no client classes and no log level. It accepts the UniFi controller and
+  the check for free addresses, but does nothing with them.
+
+### Rarer options of other pages
+
+- What applies between two zones without a ruleset is not always the default of
+  the target zone. For traffic that the router itself sends, VyOS skips the default
+  rulesets of a zone that has any ruleset for the local zone, and ends with the
+  default action of the local zone. `appliedBetween` in
+  `frontend/src/lib/firewallZoneForm.ts` knows this, so that the table is right.
+- A change to `service https` is committed by VyOS in the background: it answers
+  with success before it checks anything. The API then restarts, and is away for up
+  to a minute.
+- `certificates verify-client required` locks out this app for certain, because it has
+  no certificate to show. With `optional`, and with OpenID Connect, its API key keeps
+  working. But every certificate of the CA, or every token for the audience, then
+  gives full access too. The page says both.
+- VyOS accepts hardware timestamps for NTP on an interface that can't do them, and
+  the NTP service then doesn't start.
+- OpenSSH keys in the PKI can only be of the type `ssh-rsa`. Their public key is masked
+  like a private one, because both are called `key`.
+
+### Tunnels and other virtual interfaces
+
+- `VirtualInterfaces` is the page of every type without VLANs. A new type needs
+  its format and fields, a page, a route, and a row in `MORE_PAGES`,
+  `MorePage.tsx` and `searchEntries.ts`.
+- `frontend/src/lib/tunnelForm.ts` says which options each kind of tunnel uses.
+  VyOS rejects some of the others and ignores the rest. A field that doesn't fit
+  the kind stays visible while it has a value, so that nothing is lost unseen.
+- A tunnel is "up" as soon as it is switched on, and VyOS has no keepalive for it.
+  The page says so instead of showing a green state. A VTI is different: VyOS
+  switches it on with the IPsec connection.
+- The key of a GRE tunnel is no secret, but it is masked like everything called
+  `key`. The app can therefore not tell whether two tunnels have the same one.
+- VyOS lets you delete an interface that a route, a firewall zone or an IPsec peer
+  still uses. With a peer, every later change of IPsec then fails.
+  `frontend/src/lib/interfaceUses.ts` looks for the name in the whole configuration
+  to warn about it.
+- 127.0.0.1 and ::1 always stay on `lo`, whatever the configuration says.
+- With NAT, a tunnel whose own packets go through a VRF receives nothing (measured
+  with SIT and GRE between two ends on one router). An empty `nat` node is enough for
+  that. The end outside of the VRF still receives.
 
 ### Diagnostics
 
@@ -685,6 +856,12 @@ had, rather than any new privileged access:
    into the normal pending-changes cart — exactly what editing a
    container's own `image` field already produces
    (`containerForm.ts`).
+   If the certificate of the app would be another one after the restart, it
+   also queues `set pki certificate <name>` without a value.
+   `expandCertificateToKeep` (`config_handlers.go`) adds the certificate and
+   key on commit, so the key never gets to the browser. The new version finds
+   the entry when it starts, and the browser gets the certificate it already
+   accepted.
 4. Applying that change still goes through the ordinary
    `PendingChangesBar` review/commit flow, same as any other change -
    self-upgrade does not auto-commit. Safe apply (commit-confirm) is
@@ -702,14 +879,23 @@ had, rather than any new privileged access:
    explains this trade-off rather than recommending Safe apply for this
    case.
 
-One assumption underlies step 4 that this project could not verify in
-CI (there is no container-lifecycle simulation in
-`internal/testutil`'s fake VyOS, only config-tree/op-mode response
-faking): that committing a changed `container name <NAME> image`
-value actually causes VyOS/Podman to recreate the container with the
-new image. This matches VyOS's documented declarative container
-management model, but should be confirmed against real hardware
-before relying on it operationally.
+5. The answer to that commit is always lost: VyOS answers only after the
+   old container has stopped, and the old container waits up to 10 seconds
+   for the answer before it stops. So after a commit with a container image
+   whose answer is lost, `AppUpdateBar.tsx` asks every 2 seconds for the
+   containers until one has the new image. Then it records the commit, saves
+   it if "Commit & Save" was clicked, and reloads the page to get the files
+   of the new version. If other changes of the same commit aren't active,
+   the whole commit stays queued and nothing is saved. A certificate the
+   browser doesn't trust can't be told from an app that isn't running, so the
+   page also reloads after 30 seconds without an answer, which brings up the
+   warning of the browser. `store/appUpdate.ts` survives that reload. After 2
+   minutes without the new image, it gives up and leaves the change queued.
+
+Measured with an update from 2.9.0 to 2.9.1 on VyOS 2026.12.24 (rolling): the
+connection was lost after 10 seconds, and the new version answered 1 second
+later. The e2e suite doesn't cover this, because it runs the app outside of
+VyOS.
 
 ## Container image update checks
 
@@ -846,7 +1032,13 @@ Three things about `show file` shaped this feature:
   `/config` and `/var/log`) is a closed allowlist this backend enforces
   itself before ever calling VyOS — the same defense-in-depth stance
   as container image name validation, where VyOS again provides
-  nothing of its own. `validateFileBrowserPath` does a lexical
+  nothing of its own. Within the roots it also refuses what holds
+  unmasked secrets: `/config/auth`, `/config/archive`, and by their name
+  complete configurations, which are `*.boot`, `config.boot*`,
+  `*.pre-migration` (VyOS leaves copies such as
+  `config.boot.<time>.pre-migration` after an update), and `.config.boot*`
+  and `/config/tmp????????`, which a power cut during a save can leave.
+  `validateFileBrowserPath` does a lexical
   `path.Clean`-based check only; it can't detect a symlink *within* an
   allowed root pointing somewhere else entirely, since this backend has
   no direct filesystem access of its own (it only ever talks to VyOS
@@ -897,6 +1089,117 @@ explicitly re-checked (not just assumed) during a later feature pass
 that considered adding in-browser editing for files under `/config` -
 the same "no supported write path" conclusion held, so that idea was
 dropped rather than built.
+
+## Firewall rules: one model for every ruleset
+
+`lib/firewallRuleForm.ts` has one table with the config path of each option of
+a rule. The form, the changes to queue, the summary in the list and the check
+for options that the app doesn't know all use it. It doesn't know where the
+rule is: `ruleFormToOps` gets the path, and `ruleAbilities` says what the
+rules of a ruleset can do, such as match an outbound interface. The fields in
+`components/firewall/RuleFields.tsx` only depend on that.
+
+The list shows everything that a rule matches. What the app doesn't know
+appears as "other conditions", so that a rule never looks less restricted than
+it is. The summaries are remembered for each rule, because a ruleset can have
+thousands of them.
+
+VyOS rejects rules with empty nodes, so the last option of a node is removed
+together with the node.
+
+Policy routes (`policy route` and `route6`) use the same form and list.
+`ruleAbilities` says which actions and options each kind of ruleset has.
+
+## Countries and groups that change by themselves
+
+Checked on the oldest supported release and on rolling:
+
+- The image of VyOS contains a country database from DB-IP. A cron job loads a new
+  one on Monday at 4:30. On rolling, it needs `system name-server`. A commit downloads
+  nothing, except on 2025.11 if the file is gone. Rolling then creates an empty
+  database: countries match nothing, and with `inverse-match` everything.
+- The API can't run `update geoip`, so there is no button. No command tells the
+  date either: `ShowGeoIPDatabase` lists the directory with `show file`.
+- Private addresses belong to no country, so `inverse-match` matches them. Without
+  a country, VyOS ignores it, and the rule matches everything. The form therefore
+  removes it with the last country.
+- 2025.11 has one set of countries for both sides of a rule, and
+  `add-address-to-group destination-address` adds the source.
+- VyOS loads remote groups at their interval and after each commit that changes the
+  firewall. If that fails, it uses the last file, which it keeps in
+  `/config/firewall`. It ignores lines that aren't addresses, but a range in the
+  wrong order makes it reject the whole list.
+- A commit that changes the firewall empties the dynamic groups.
+- Next to `dynamic-address-group`, VyOS ignores a domain or remote group on the same
+  side without an error. The form says so.
+
+## Policy routes: what happens to the traffic
+
+Checked with real traffic on the oldest supported release and on rolling:
+
+- VyOS marks the packets, and an `ip rule` sends the mark to the table. A table
+  without a matching route changes nothing: the packet takes the normal route.
+  The same happens when the path of its default route is down, unless the route
+  also has a `blackhole` with a higher distance.
+- A rule without a destination also catches traffic to the other local networks.
+  Traffic to the router itself still arrives, unless there is a VRF: VyOS then
+  looks for its own addresses after the tables of the rules. That is also true
+  for `set table main`, so the page recommends `accept` for exceptions.
+- With strict source validation, the router drops the answers from the other
+  line, because the normal route to their sender is another one.
+- VyOS accepts `time monthdays` and `time utc`, but ignores them, and can't load
+  a rule with `recent`. These have no field.
+- `show policy route` has columns for hits, but VyOS looks for the counters in a
+  chain that doesn't exist. So there is no button for them.
+
+## NAT rules: load balancing, mappings and names
+
+Checked with real traffic on the oldest supported release and on rolling:
+
+- Each backend needs a weight: without one, the commit ends in a Python error.
+  Newer releases share connections in proportion to the weights. VyOS 2025.11
+  counts to 100: it doesn't translate what is missing, and cuts off what is above.
+  So the form asks for a sum of 100, but only warns about others.
+- `hash random`, also the default, wins over all other hashes. Hashes of ports
+  need `tcp` or `udp`, not `tcp_udp`.
+- Next to backends, newer releases ignore a translation address and a redirect.
+  VyOS 2025.11 can't combine backends with those, nor with a translation port
+  or a mapping: nftables rejects the rule. If there was no NAT before, all later
+  NAT commits fail too, until a restart. A MAC group that doesn't exist has the
+  same effect there. The form warns about the combinations.
+- `address-mapping random` isn't random: the address of a range depends on both
+  ends of the connection. With `persistent`, it only depends on the client.
+- A domain name matches nothing until VyOS has looked it up, about a second
+  after the commit. Names can't be negated, groups can.
+- NAT rules have no remote or dynamic groups and no countries. NAT66 has none of
+  the options above, except for domain and MAC groups.
+
+## NAT66 and NAT64: what VyOS does with them
+
+NAT66 rules use the list, form and operations of the IPv4 rules. `natKind` says
+where each kind is and what is different. Checked with real traffic on the
+oldest supported release and on rolling:
+
+- VyOS accepts prefixes of different lengths. It keeps the end of the address,
+  so with a smaller new prefix, several devices get the same address. It ignores
+  a translation port together with a prefix.
+- A source rule with a fixed address and no interface also changes the
+  connections of the router to itself. The API and commits then hang.
+- VyOS 2025.11 can't recover from a NAT66 commit that nftables rejects, if there
+  was no NAT66 before: all later ones fail too until a restart. So the form
+  checks what nftables does, such as ports without a protocol.
+- NAT64 runs in the kernel module Jool, which can only have one rule. VyOS
+  counts a disabled one too, and older releases accept a second one that does
+  nothing.
+- Without a pool, Jool uses the router's own address with the ports 61001 to
+  65535, and ignores the mark. With a pool on an address of the router, its
+  services on these ports can't be reached anymore.
+- Jool takes the packets before the firewall sees them. The chains `forward`,
+  `input` and `output` don't filter them for other hosts, only `prerouting raw`
+  for IPv6 does. Connections to the router's IPv4 address arrive as if they came
+  from the router itself, so rules for IPv6 or for the device don't match them.
+  Source NAT doesn't change translated packets either. The page warns about it.
+- VyOS has no command that shows what NAT64 does, so there are no hits.
 
 ## Load Balancing: two unrelated features, one config-tree prefix
 
@@ -973,6 +1276,26 @@ without an algorithm. The forms reject these. Some nodes mean something when
 they are empty (`sticky-connections`, `limit`, `http-check`, `check`) or make
 VyOS fail (`logging`, `http-compression`), so they are deleted as a whole.
 
+## Own DNS records: what VyOS accepts but shouldn't
+
+`service dns forwarding authoritative-domain` makes the router answer for a
+whole domain. Checked with real queries:
+
+- Names without a record don't exist, also if the domain has no records left or
+  all of them are disabled. So the page deletes the domain with its last record.
+  Only disabling the domain brings back the answers from the internet.
+- A static host name, or one from the DHCP server, is used instead of a record
+  with the same name. Only those get a reverse lookup (PTR) by themselves.
+- A forwarded domain with the same name wins. The page says so.
+- The wildcard is called `any` and exists only for A and AAAA records.
+- VyOS accepts some values with which the DNS server doesn't start, so that
+  nobody gets answers: names with an empty part (`a..b`), texts that end with a
+  single backslash and the SRV port 65536. The form rejects these, and NAPTR
+  rules without a service or replacement, on which VyOS fails.
+
+The texts of TXT and SPF records are never masked, although names like
+`default._domainkey` look like a secret: every device can ask for them.
+
 ## High Availability: two config trees, one shared status-parsing pattern
 
 `high-availability vrrp` (VRRP groups/sync-groups) and `service
@@ -1023,26 +1346,28 @@ conntrack-sync` and the whole `high-availability` node, VyOS leaves
 keepalived running with the old configuration. The app never deletes the
 whole `high-availability` node, only the Config Tree page can.
 
-Deliberately out of scope: `high-availability virtual-server` (an
-unrelated IPVS/LVS load-balancer feature that happens to share the
-same XML parent node as `vrrp` in VyOS's schema, with a different
-backend than VRRP entirely).
+`high-availability virtual-server` is a load balancer of its own (IPVS),
+which keepalived sets up too. Its page points to HAProxy, which suits most
+better.
 
-## QoS: 8 of 12 policy types, one shared match-rule editor
+As soon as a VRRP group has one `garp` option of its own, VyOS fills the others
+with its defaults, and the global ones no longer count for this group.
+
+## QoS: 12 policy types, one shared match-rule editor
 
 VyOS's config-tree root for this area was renamed from `traffic-policy`
 to `qos` in 2022 (confirmed against vyos-1x's interface-definitions/
 qos.xml.in); this app uses the current name. `qos policy` has **12
-sibling policy types** of wildly different complexity and popularity;
-per an explicit product scoping decision this app covers 8 — `shaper`/`shaper-hfsc` (the two
-classful HTB/HFSC bandwidth-shaping workhorses), `limiter` (the only
-ingress-capable type — VyOS enforces this at commit time, and this
-app's own interface-binding picker pre-filters accordingly rather than
-waiting for that error), `cake`/`fq-codel` (modern non-classful "just
-works" AQM qdiscs), and `priority-queue`/`round-robin`/`rate-control`.
-Not modeled: `drop-tail`, `fair-queue`, `random-detect` (all rarely
-used directly), and `network-emulator` (a link-impairment *testing*
-tool — delay/loss/corruption injection — not a real QoS mechanism).
+sibling policy types** of wildly different complexity and popularity:
+`shaper`/`shaper-hfsc` (the two classful HTB/HFSC bandwidth-shaping
+workhorses), `limiter` (the only ingress-capable type — VyOS enforces
+this at commit time, and this app's own interface-binding picker
+pre-filters accordingly rather than waiting for that error),
+`cake`/`fq-codel` (modern non-classful "just works" AQM qdiscs),
+`priority-queue`/`round-robin`/`rate-control`, and the rarely used
+`drop-tail`, `fair-queue`, `random-detect` and `network-emulator`. The
+last one fails when it reorders packets without a delay, so the form asks
+for one.
 True ingress *shaping* (as opposed to `limiter`'s policing) requires
 orchestrating an IFB pseudo-interface across three separate config
 trees (`qos`, `interfaces ... redirect`, `interfaces input`) and is
@@ -1061,7 +1386,7 @@ The classes of five types and `qos traffic-match-group` share the same matches
 
 VyOS checks the policies only while an interface uses one, and then all of
 them. `qosProblems` does the same with what the queue would lead to: missing
-bandwidths, names that are used twice (also by the types without a form) and
+bandwidths, names that are used twice and
 policies that don't exist. A class that uses an empty match group, or one when
 there are no groups at all, makes VyOS fail even without an interface.
 
@@ -1072,14 +1397,13 @@ stats table via the same shared `parseTabulateTable` helper HAProxy's
 and VRRP's status already use — but confirmed directly against
 vyos-1x's `src/op_mode/qos.py` (`get_tc_info()`), this command is
 **hardcoded to only look up a `shaper`-type egress policy** — it
-silently returns empty data for every other policy type this app
-manages (shaper-hfsc, limiter, cake, fq-codel, priority-queue,
-round-robin, rate-control), and CAKE has its own separate, differently
--shaped `show qos cake interface <ifname>` command that isn't
-implemented here at all. The status panel's interface picker is fed by
-the same `qos interface` bindings list, so a user can at least see
-which interfaces exist to try, even though only `shaper`-bound ones
-will return anything.
+silently returns empty data for every other type. CAKE has a command of
+its own, `show qos cake interface <ifname>`, whose text is that of
+`tc -s qdisc` (`vyos.ParseQosCakeStatus`). It has a column for each of the
+classes that CAKE sorts packets into by their DSCP. Both take VyOS about a
+third of a second for each interface, and 2025.11 has both. The page asks
+only for interfaces with an outgoing policy of these two types, and shows
+them in one table.
 
 ## Frontend: pages load when opened
 

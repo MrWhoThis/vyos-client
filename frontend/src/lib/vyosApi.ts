@@ -25,8 +25,9 @@ export interface ConfigTreeResponse {
 
 /** Fetches the (masked) configuration subtree rooted at path. An empty
  * path fetches the entire configuration. */
-export function getConfigTree(path: string[] = []): Promise<ConfigTreeResponse> {
+export function getConfigTree(path: string[] = [], signal?: AbortSignal): Promise<ConfigTreeResponse> {
   return apiRequest<ConfigTreeResponse>('/api/config/tree', {
+    signal,
     query: { path: path.length ? path.join(',') : undefined },
   })
 }
@@ -139,6 +140,11 @@ export interface SelfUpgradeStatus {
    * image reference to pull. */
   imageRepo: string
   currentVersion: string
+  /** The PKI entry that an upgrade should create, so that the new version has
+   * the same certificate. The backend fills in the certificate and key when
+   * `set pki certificate <name>` is committed. Missing if the
+   * certificate stays the same anyway. */
+  certificateToKeep?: string
   /** '' if no published releases were found at all. */
   latestVersion: string
   /** False when currentVersion isn't a recognizable version (e.g.
@@ -354,12 +360,33 @@ export function getInterfaceLinks(): Promise<InterfaceLinksResponse> {
   return apiRequest<InterfaceLinksResponse>('/api/interfaces/link')
 }
 
+/** What the network card of a port can do. */
+export interface EthernetCard extends InterfaceLink {
+  driver: string
+  autoNegotiation: boolean
+  /** The speeds that can be fixed, such as "1000/full". */
+  modes: string[]
+  /** 0 if the card has no ring buffers to change. */
+  ringRxMax: number
+  ringTxMax: number
+  /** The offloads that can be switched, null if that isn't known. */
+  offloads: string[] | null
+}
+
+/** Costs two requests to the router, so ask only for a port that the user
+ * edits. */
+export function getEthernetCard(name: string): Promise<EthernetCard> {
+  return apiRequest(`/api/interfaces/${encodeURIComponent(name)}/card`)
+}
+
 export interface LinkChanges {
   ups: number
   downs: number
   /** By the clock of the router: "2026-12-27 23:28:26". Absent if there was
    * none. */
   lastChange?: string
+  /** When the link came up. Absent if it isn't up, or if that isn't known. */
+  upSince?: string
 }
 
 /** Costs one request to the router, so ask only for an interface that the
@@ -712,6 +739,43 @@ export function getIpsecTunnels(): Promise<{ tunnels: IpsecTunnel[] }> {
   return apiRequest('/api/vpn/ipsec/tunnels')
 }
 
+/** The state of a peer. The texts are rounded sizes such as "1.21 MiB". */
+export interface WireguardPeerStatus {
+  publicKey: string
+  /** By the clock of the router. Absent if there never was one. */
+  lastHandshakeSeconds?: number
+  received?: string
+  sent?: string
+}
+
+/** The interfaces on the router. Disabled peers are missing. */
+export interface WireguardStatus {
+  name: string
+  publicKey: string
+  peers: WireguardPeerStatus[]
+}
+
+export function getWireguardStatus(): Promise<{ interfaces: WireguardStatus[] }> {
+  return apiRequest('/api/interfaces/wireguard')
+}
+
+/** A client that is connected to an OpenVPN server of this router. This is
+ * personal data: don't store it in the browser. */
+export interface OpenvpnConnection {
+  /** The common name of the certificate. Several clients can have the same. */
+  name: string
+  address: string
+  remoteAddress: string
+  received: string
+  sent: string
+  /** By the clock of the router: "2026-12-28 23:57:04". */
+  connectedSince: string
+}
+
+export function getOpenvpnServers(): Promise<{ servers: { name: string; clients: OpenvpnConnection[] }[] }> {
+  return apiRequest('/api/interfaces/openvpn')
+}
+
 export type VpnServerKind = 'ipsec' | 'openconnect' | 'l2tp' | 'pptp' | 'sstp'
 
 /** Someone who is connected, with the texts that VyOS prints. This is
@@ -746,8 +810,8 @@ export function getFirewallHits(): Promise<{ rulesets: Partial<Record<string, Ru
   return apiRequest('/api/firewall/hits')
 }
 
-export function getNATHits(kind: 'source' | 'destination'): Promise<{ rules: RuleHits }> {
-  return apiRequest(`/api/nat/${kind}/hits`)
+export function getNATHits(root: 'nat' | 'nat66', side: 'source' | 'destination'): Promise<{ rules: RuleHits }> {
+  return apiRequest(`/api/${root}/${side}/hits`)
 }
 
 /** A connection whose source or destination the router translates now. This is
@@ -954,6 +1018,17 @@ export function getSshBlocked(): Promise<{ addresses: string[] }> {
   return apiRequest('/api/service/ssh/blocked')
 }
 
+export interface GeoipDatabase {
+  present: boolean
+  /** The date as VyOS lists it, such as "Dec 24 00:15" or "Nov 11 2025". */
+  modified?: string
+}
+
+/** The database with the addresses of all countries. */
+export function getGeoipDatabase(): Promise<GeoipDatabase> {
+  return apiRequest('/api/firewall/geoip-database')
+}
+
 /** An address that a firewall rule has added to a dynamic group. */
 export interface DynamicGroupMember {
   group: string
@@ -1157,6 +1232,8 @@ export interface QosShaperClassStats {
   packets: string
   drops: string
   queued: string
+  /** How long packets wait on average. Only for CAKE. */
+  delay?: string
 }
 
 export interface QosShaperStatus {
@@ -1167,6 +1244,12 @@ export interface QosShaperStatus {
 
 export function getQosShaperStatus(ifname: string): Promise<QosShaperStatus> {
   return apiRequest<QosShaperStatus>('/api/qos/shaper-status', { query: { interface: ifname } })
+}
+
+/** The totals and the classes of `show qos cake interface <ifname>`, with
+ * plain numbers of bytes. */
+export function getQosCakeStatus(ifname: string): Promise<QosShaperStatus> {
+  return apiRequest<QosShaperStatus>('/api/qos/cake-status', { query: { interface: ifname } })
 }
 
 /** GET /api/files/roots's response. When `enabled` is false (the

@@ -1,8 +1,8 @@
 import { Badge, Button, Group } from '@mantine/core'
 import { useState } from 'react'
-import { useNATConfig } from '../../hooks/useNATConfig'
+import { useNATRules } from '../../hooks/useNATConfig'
 import { hitsColumn, useRuleHits } from '../../hooks/useRuleHits'
-import { natRulePath } from '../../lib/natParse'
+import { natKind, natRulePath } from '../../lib/natParse'
 import type { NATRule, NATRuleKind } from '../../lib/natTypes'
 import { OTHER_CONDITIONS, summarizeMatch } from '../../lib/ruleSummary'
 import { getNATHits } from '../../lib/vyosApi'
@@ -12,22 +12,36 @@ import DeleteAction from '../DeleteAction'
 import LoadState from '../LoadState'
 import RowAction from '../RowAction'
 import { HitsButton, HitsNote } from '../RuleHits'
+import Section from '../Section'
 import NATRuleForm from './NATRuleForm'
 
 const columns: Column<NATRule>[] = [
   { label: '#', render: (rule) => rule.number, mono: true, fixed: true },
   { label: 'Description', render: (rule) => rule.description },
   { label: 'Interface', render: summarizeConditions, mono: true },
+  { label: 'Protocol', render: (rule) => rule.protocol ?? 'all', mono: true },
   { label: 'Source', render: (rule) => summarizeMatch(rule.source), mono: true },
   { label: 'Destination', render: (rule) => summarizeMatch(rule.destination), mono: true },
   { label: 'Translation', render: summarizeTranslation, mono: true },
 ]
 
-/** The source or destination NAT rules, in the order VyOS checks them. */
+const NAT66_TEXTS = {
+  source: {
+    help: 'They change the sender of outgoing traffic, for example if the provider gives you a single prefix for several networks, or a new one all the time.',
+    empty: 'No source NAT66 rules yet. Normally IPv6 needs none, because every device has a public address.',
+  },
+  destination: {
+    help: 'They forward incoming traffic, for example to a server that has an address from another prefix.',
+    empty: 'No destination NAT66 rules yet. To open a port of a device with a public IPv6 address, a firewall rule is enough.',
+  },
+}
+
+/** The source or destination rules of NAT or NAT66, in the order VyOS checks
+ * them. Those of NAT66 share a page, so they are a section of it. */
 export default function NATRuleList({ kind }: { kind: NATRuleKind }) {
-  const { sourceRules, destinationRules, loaded, isError } = useNATConfig()
-  const rules = kind === 'source' ? sourceRules : destinationRules
-  const hits = useRuleHits(['nat-hits', kind], () => getNATHits(kind))
+  const { isIpv6, root, side, name } = natKind(kind)
+  const { rules, loaded, isError } = useNATRules(kind)
+  const hits = useRuleHits(['nat-hits', kind], () => getNATHits(root, side))
   // VyOS only counts for what is committed.
   const canCount = rules.some((rule) => rule.queued !== 'new')
   const ruleHits = canCount ? hits.data?.rules : undefined
@@ -35,17 +49,16 @@ export default function NATRuleList({ kind }: { kind: NATRuleKind }) {
   // change what the input is compared with.
   const [form, setForm] = useState<{ rule?: NATRule }>()
 
-  const addButton = <Button onClick={() => setForm({})}>Add rule</Button>
+  const addButton = <Button onClick={() => setForm({})}>{isIpv6 ? `Add ${side} rule` : 'Add rule'}</Button>
+  const buttons = (
+    <Group gap="xs">
+      {canCount && <HitsButton query={hits} />}
+      {addButton}
+    </Group>
+  )
 
-  return (
+  const list = (
     <>
-      <AreaAction>
-        <Group gap="xs">
-          {canCount && <HitsButton query={hits} />}
-          {addButton}
-        </Group>
-      </AreaAction>
-
       <LoadState loaded={loaded} isError={isError} error="Failed to load NAT configuration.">
         <DataTable
           rows={rules}
@@ -53,7 +66,7 @@ export default function NATRuleList({ kind }: { kind: NATRuleKind }) {
           columns={ruleHits ? [...columns, hitsColumn(ruleHits)] : columns}
           badges={(rule) => rule.disabled && <Badge color="gray">Disabled</Badge>}
           actions={(rule) => {
-            const target = `${kind} NAT rule ${rule.number}`
+            const target = `${name} ${rule.number}`
             return (
               <>
                 {rule.queued !== 'deleted' && <RowAction kind="edit" target={target} onClick={() => setForm({ rule })} />}
@@ -61,8 +74,8 @@ export default function NATRuleList({ kind }: { kind: NATRuleKind }) {
               </>
             )
           }}
-          empty={`No ${kind} NAT rules yet.`}
-          emptyAction={addButton}
+          empty={isIpv6 ? NAT66_TEXTS[side].empty : `No ${name}s yet.`}
+          emptyAction={isIpv6 ? undefined : addButton}
         />
         {ruleHits && (
           <HitsNote hits={ruleHits}>
@@ -74,15 +87,50 @@ export default function NATRuleList({ kind }: { kind: NATRuleKind }) {
       {form && <NATRuleForm kind={kind} rule={form.rule} rules={rules} onClose={() => setForm(undefined)} />}
     </>
   )
+
+  if (isIpv6) {
+    return (
+      <Section title={side === 'source' ? 'Source rules' : 'Destination rules'} help={NAT66_TEXTS[side].help} action={buttons}>
+        {list}
+      </Section>
+    )
+  }
+  return (
+    <>
+      <AreaAction>{buttons}</AreaAction>
+      {list}
+    </>
+  )
 }
 
-function summarizeConditions({ interfaceName, interfaceGroup, otherConditions }: NATRule): string {
-  const interfaces = interfaceName ?? (interfaceGroup ? `grp:${interfaceGroup}` : 'any')
-  return otherConditions ? `${interfaces}, ${OTHER_CONDITIONS}` : interfaces
+const list = (...parts: (string | false | undefined)[]) => parts.filter(Boolean).join(', ')
+
+function summarizeConditions({ interfaceName, interfaceGroup, packetType, otherConditions }: NATRule): string {
+  return list(
+    interfaceName ?? (interfaceGroup ? `grp:${interfaceGroup}` : 'any'),
+    packetType && `packet type ${packetType}`,
+    otherConditions && OTHER_CONDITIONS,
+  )
 }
 
 function summarizeTranslation(rule: NATRule): string {
-  if (rule.exclude) return 'not translated'
+  if (rule.exclude) return list('not translated', rule.log && 'logged')
+  return list(
+    summarizeTarget(rule),
+    rule.portMapping === 'random' && 'random port',
+    rule.addressMapping === 'persistent' && 'same address for each client',
+    rule.log && 'logged',
+  )
+}
+
+function summarizeTarget(rule: NATRule): string {
+  // VyOS ignores the other translations then.
+  if (rule.backends.length > 0) {
+    const backends = rule.backends.map(({ address, weight }) => `${address} (${weight || 'no weight'})`)
+    // Next to random, VyOS ignores the others.
+    const hash = rule.hash.length > 0 && !rule.hash.includes('random') && `by ${rule.hash.join(' and ')}`
+    return [`one of ${backends.join(', ')}`, rule.translationPort && `:${rule.translationPort}`, hash].filter(Boolean).join(' ')
+  }
   if (rule.otherTranslation) return rule.otherTranslation
   if (rule.redirectPort) return `redirect :${rule.redirectPort}`
   const parts: string[] = []

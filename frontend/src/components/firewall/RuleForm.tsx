@@ -1,53 +1,53 @@
 import { Alert, Fieldset, SimpleGrid, Stack } from '@mantine/core'
 import { useState } from 'react'
 import { useRulesetNames } from '../../hooks/useRulesetNames'
-import { descriptionError, ipv4Error, portListError } from '../../lib/fieldChecks'
+import { descriptionError, domainError, ipAddressError, ipv4Error, macError, portListError } from '../../lib/fieldChecks'
 import { isIpv6Match, isMacAddress } from '../../lib/firewallGroupForm'
-import { RULE_ACTIONS, type RulesetRef } from '../../lib/firewallParse'
+import { rulePath, rulesetTitle, type RulesetRef } from '../../lib/firewallParse'
 import {
   blankRuleFormValues,
+  GRE_KEY_PATH,
+  ruleAbilities,
   ruleFormToOps,
   ruleToFormValues,
-  type MatchFormValues,
+  usesGre,
+  type RuleAbilities,
   type RuleFormValues,
 } from '../../lib/firewallRuleForm'
-import { guardsRouter } from '../../lib/firewallRulesetForm'
-import { FAMILY_LABELS, type FirewallFamily, type FirewallRule } from '../../lib/firewallTypes'
-import type { Queued } from '../../lib/queuedRows'
+import { FAMILY_LABELS, type FirewallFamily, type FirewallRule, type MatchFormValues } from '../../lib/firewallTypes'
+import { get, type Queued } from '../../lib/queuedRows'
 import { nextRuleNumber, ruleNumberError } from '../../lib/ruleNumbers'
 import { hasOtherConditions } from '../../lib/ruleSummary'
 import { queueChanges } from '../../store/pendingChanges'
-import CheckField from '../CheckField'
 import FirewallGroupField from '../FirewallGroupField'
 import FormDrawer from '../FormDrawer'
-import InterfaceField from '../InterfaceField'
 import OptionalFieldset from '../OptionalFieldset'
+import RouteTargetFields from '../policy/RouteTargetFields'
 import SelectField from '../SelectField'
 import SuggestField from '../SuggestField'
 import TextField from '../TextField'
+import GeoipFields from './GeoipFields'
+import {
+  ActionFields,
+  AddToGroupFields,
+  ChangeFields,
+  ConnectionFields,
+  GreFields,
+  IcmpTcpFields,
+  LimitFields,
+  OtherMatchFields,
+  PacketFields,
+  RuleStateFields,
+} from './RuleFields'
 
 const PROTOCOLS = {
   ipv4: ['all', 'tcp', 'udp', 'tcp_udp', 'icmp', 'gre', 'esp', 'ah'],
   ipv6: ['all', 'tcp', 'udp', 'tcp_udp', 'ipv6-icmp', 'gre', 'esp', 'ah'],
 }
-// VyOS turns the numbers of tcp and udp into their names.
-const PROTOCOLS_WITH_PORTS = ['tcp', 'udp', 'tcp_udp', '6', '17']
-
-const ICMP_TYPES = {
-  ipv4: ['echo-request', 'echo-reply', 'destination-unreachable', 'time-exceeded', 'parameter-problem', 'redirect'],
-  ipv6: [
-    'echo-request',
-    'echo-reply',
-    'destination-unreachable',
-    'packet-too-big',
-    'time-exceeded',
-    'parameter-problem',
-    'nd-router-solicit',
-    'nd-router-advert',
-    'nd-neighbor-solicit',
-    'nd-neighbor-advert',
-  ],
-}
+// VyOS turns the numbers of tcp and udp into their names, but not in policy
+// routes.
+const PROTOCOLS_WITH_PORTS = ['tcp', 'udp', 'tcp_udp']
+const GRE = ['gre', '47']
 
 interface RuleFormProps {
   rulesetRef: RulesetRef
@@ -55,11 +55,13 @@ interface RuleFormProps {
   rule?: FirewallRule
   /** All rules of the ruleset. */
   rules: Queued<FirewallRule>[]
+  /** Warns that the rule can cut off the access to this app. */
+  warning?: string
   onClose: () => void
 }
 
-/** The drawer to add or edit a firewall rule. */
-export default function RuleForm({ rulesetRef, rule, rules, onClose }: RuleFormProps) {
+/** The drawer to add or edit a rule of the firewall or of a policy route. */
+export default function RuleForm({ rulesetRef, rule, rules, warning, onClose }: RuleFormProps) {
   const [ruleNumber, setRuleNumber] = useState(rule?.number ?? nextRuleNumber(rules))
   const [values, setValues] = useState(rule ? ruleToFormValues(rule) : blankRuleFormValues())
   const jumpTargets = useRulesetNames(rulesetRef.family).filter(
@@ -68,20 +70,38 @@ export default function RuleForm({ rulesetRef, rule, rules, onClose }: RuleFormP
 
   const { family } = rulesetRef
   const number = ruleNumber.trim()
-  const name = `${FAMILY_LABELS[family]} ruleset ${rulesetRef.id} rule ${number}`
-  const ops = ruleFormToOps(rulesetRef, number, rule, values)
+  const name = `${rulesetTitle(rulesetRef)} rule ${number}`
+  const path = rulePath(rulesetRef, number)
+  const ops = ruleFormToOps(path, family, rule?.raw, values)
+  const can = ruleAbilities(rulesetRef)
+  const hasGreKey = get(rule?.raw, GRE_KEY_PATH) !== undefined
+  const needsGre = usesGre(values, hasGreKey)
   const { source, destination } = values
   const usesPorts = [source.port, source.portGroup, destination.port, destination.portGroup].some((port) => port.trim())
 
-  function update<K extends keyof RuleFormValues>(key: K, value: RuleFormValues[K]) {
-    setValues((v) => ({ ...v, [key]: value }))
-  }
+  const blocks = ['drop', 'reject'].includes(values.action)
+
+  const change = (changes: Partial<RuleFormValues>) => setValues((v) => ({ ...v, ...changes }))
+  const fields = { family, can, values, onChange: change }
+  const update = <K extends keyof RuleFormValues>(key: K, value: RuleFormValues[K]) => change({ [key]: value })
 
   function protocolError() {
     const protocol = values.protocol.trim()
-    if (family === 'ipv6' && protocol === 'icmp') return 'Use ipv6-icmp for IPv6.'
-    if (family === 'ipv4' && protocol === 'ipv6-icmp') return 'Use icmp for IPv4.'
-    if (usesPorts && !PROTOCOLS_WITH_PORTS.includes(protocol)) return 'Ports need tcp, udp or tcp_udp.'
+    const icmp = icmpProtocol(family, can)
+    const matchesIcmp = values.icmpTypeName.trim() || values.icmpType.trim() || values.icmpCode.trim()
+    const acceptsIcmp = can.isPolicy
+      ? protocol === icmp
+      : ['', 'all', icmp, ...(family === 'ipv6' ? ['icmpv6', '58'] : ['1'])].includes(protocol)
+
+    if (family === 'ipv6' && protocol === 'icmp') return `Use ${icmp} for IPv6.`
+    if (family === 'ipv4' && ['ipv6-icmp', 'icmpv6'].includes(protocol)) return 'Use icmp for IPv4.'
+    const numbered = (names: string[], ...numbers: string[]) => (can.isPolicy ? names : [...names, ...numbers])
+    const isTcp = numbered(['tcp'], '6').includes(protocol)
+    if (values.action === 'synproxy' && !isTcp) return 'synproxy needs tcp.'
+    if (values.tcpFlags.length + values.tcpFlagsUnset.length > 0 && !isTcp) return 'TCP flags need tcp.'
+    if (matchesIcmp && !acceptsIcmp && (can.isPolicy || !protocol.startsWith('!'))) return `An ICMP type or code needs ${icmp}.`
+    if (needsGre && !GRE.includes(protocol)) return 'The GRE conditions need gre.'
+    if (usesPorts && !numbered(PROTOCOLS_WITH_PORTS, '6', '17').includes(protocol)) return 'Ports need tcp, udp or tcp_udp.'
   }
 
   function queue() {
@@ -98,9 +118,9 @@ export default function RuleForm({ rulesetRef, rule, rules, onClose }: RuleFormP
     >
       {(submitted) => (
         <Stack gap="sm">
-          {guardsRouter(rulesetRef) && (
+          {warning && (
             <Alert color="yellow" py="xs">
-              This rule can decide whether you reach the router, including this app. Use Safe apply for the commit.
+              {warning}
             </Alert>
           )}
           {rule && hasOtherConditions(rule) && (
@@ -130,18 +150,18 @@ export default function RuleForm({ rulesetRef, rule, rules, onClose }: RuleFormP
                 />
                 <SelectField
                   label="Action"
-                  required
-                  options={RULE_ACTIONS}
-                  empty="Choose one"
+                  required={!can.isPolicy}
+                  options={can.actions}
+                  empty={can.isPolicy ? 'none' : 'Choose one'}
                   value={values.action}
                   onChange={(value) => update('action', value)}
-                  error={submitted && !values.action && 'Choose an action.'}
-                  hint="drop discards silently, reject also tells the sender. continue goes on with the next rule, jump with another ruleset, and return goes back from there. queue hands the packet to a program. synproxy protects against SYN floods and also needs its TCP options, which you set in the Config Tree."
+                  error={submitted && !can.isPolicy && !values.action && 'Choose an action.'}
+                  hint={can.isPolicy ? POLICY_ACTION_HINT : `drop discards silently, reject also tells the sender. continue goes on with the next rule, jump with another ruleset, and return goes back from there. queue hands the packet to a program on the router.${can.actions.includes('synproxy') ? ' synproxy protects servers against floods of TCP connections.' : ''}`}
                 />
                 <SuggestField
                   label="Protocol"
                   placeholder="all"
-                  suggestions={PROTOCOLS[family]}
+                  suggestions={PROTOCOLS[family].map((name) => (name === 'ipv6-icmp' ? icmpProtocol(family, can) : name))}
                   value={values.protocol}
                   onChange={(value) => update('protocol', value)}
                   error={protocolError()}
@@ -158,89 +178,81 @@ export default function RuleForm({ rulesetRef, rule, rules, onClose }: RuleFormP
                   hint={`The custom ${FAMILY_LABELS[family]} ruleset that checks matching traffic further.`}
                 />
               )}
+              <ActionFields {...fields} submitted={submitted} />
             </Stack>
           </Fieldset>
 
+          {can.has('setTable') && (
+            <RouteTargetFields {...fields} isNew={!rule} number={number} rules={rules} submitted={submitted} />
+          )}
+          {!can.isPolicy && <ConnectionFields {...fields} />}
           <MatchFields
             legend="Source"
             family={family}
-            withMac
+            can={can}
             values={source}
             onChange={(match) => update('source', match)}
+            blocks={blocks}
+            guardsRouter={!!warning}
           />
           <MatchFields
             legend="Destination"
             family={family}
+            can={can}
             values={destination}
             onChange={(match) => update('destination', match)}
+            blocks={blocks}
+            guardsRouter={!!warning}
           />
+          {source.countries.length > 0 && destination.countries.length > 0 && (
+            <Alert color="yellow" py="xs">
+              VyOS 2025.11 mixes up the countries of the source and the destination. Use two rules there.
+            </Alert>
+          )}
+          {can.isPolicy && <ConnectionFields {...fields} />}
 
-          <OptionalFieldset
-            legend="Interfaces and ICMP"
-            empty={!values.inboundInterface && !values.outboundInterface && !values.icmpTypeName}
-          >
-            <SimpleGrid cols={{ base: 1, xs: 3 }} spacing="xs" verticalSpacing="xs">
-              {/* VyOS has no outbound interface for input, and no inbound one for output. */}
-              {(rulesetRef.id !== 'output' || rulesetRef.kind !== 'base' || values.inboundInterface) && (
-                <InterfaceField
-                  label="Inbound interface"
-                  placeholder="any"
-                  value={values.inboundInterface}
-                  onChange={(value) => update('inboundInterface', value)}
-                  hint="eth* matches all names that start with eth, and !eth0 all but eth0."
-                />
-              )}
-              {(rulesetRef.id !== 'input' || rulesetRef.kind !== 'base' || values.outboundInterface) && (
-                <InterfaceField
-                  label="Outbound interface"
-                  placeholder="any"
-                  value={values.outboundInterface}
-                  onChange={(value) => update('outboundInterface', value)}
-                />
-              )}
-              <SuggestField
-                label={family === 'ipv6' ? 'ICMPv6 type' : 'ICMP type'}
-                placeholder="any"
-                suggestions={ICMP_TYPES[family]}
-                value={values.icmpTypeName}
-                onChange={(value) => update('icmpTypeName', value)}
-                hint="Matches only this kind of ICMP message, such as echo-request for a ping."
-              />
-            </SimpleGrid>
-          </OptionalFieldset>
-
-          <Fieldset legend="Options">
-            <Stack gap="xs">
-              <CheckField
-                label="Log matches"
-                value={values.log}
-                onChange={(value) => update('log', value)}
-                hint="Writes a line to the firewall log for each matching packet, which can be a lot."
-              />
-              <CheckField
-                label="Disable this rule"
-                value={values.disabled}
-                onChange={(value) => update('disabled', value)}
-              />
-            </Stack>
-          </Fieldset>
+          <LimitFields {...fields} />
+          <IcmpTcpFields {...fields} />
+          {can.has('greVersion') && (needsGre || GRE.includes(values.protocol.trim())) && (
+            <GreFields {...fields} hasKey={hasGreKey} keyPath={[...path, ...GRE_KEY_PATH]} />
+          )}
+          <PacketFields {...fields} />
+          <OtherMatchFields {...fields} submitted={submitted} />
+          {can.has('setMark') && <ChangeFields {...fields} />}
+          <AddToGroupFields {...fields} />
+          <RuleStateFields {...fields} />
         </Stack>
       )}
     </FormDrawer>
   )
 }
 
+const POLICY_ACTION_HINT =
+  'Usually empty: a rule with a routing table decides where the traffic goes, and one without goes on with the next rule. Without a table, accept and return make an exception from later rules: the normal route applies. drop discards silently, reject also tells the sender.'
+
+/** VyOS knows the same protocol by two names, and policy routes only accept
+ * this one together with an ICMP type. */
+const icmpProtocol = (family: FirewallFamily, can: RuleAbilities) =>
+  family === 'ipv4' ? 'icmp' : can.isPolicy ? 'icmpv6' : 'ipv6-icmp'
+
 interface MatchFieldsProps {
-  legend: string
+  legend: 'Source' | 'Destination'
   family: FirewallFamily
-  withMac?: boolean
+  can: RuleAbilities
   values: MatchFormValues
   onChange: (values: MatchFormValues) => void
+  /** Whether the rule drops or rejects what it matches. */
+  blocks: boolean
+  /** Whether the ruleset decides who reaches the router. */
+  guardsRouter: boolean
 }
 
-function MatchFields({ legend, family, withMac, values, onChange }: MatchFieldsProps) {
+type TextKey = { [K in keyof MatchFormValues]: MatchFormValues[K] extends string ? K : never }[keyof MatchFormValues]
+
+function MatchFields({ legend, family, can, values, onChange, blocks, guardsRouter }: MatchFieldsProps) {
   const isIpv6 = family === 'ipv6'
-  const field = (key: keyof MatchFormValues) => ({
+  const isSet = (key: keyof MatchFormValues) => values[key] !== false && String(values[key]).trim() !== ''
+  const field = (key: TextKey) => ({
     value: values[key],
     onChange: (value: string) => onChange({ ...values, [key]: value }),
   })
@@ -251,15 +263,20 @@ function MatchFields({ legend, family, withMac, values, onChange }: MatchFieldsP
     if (value && !isIpv6Match(value.replace(/^!/, ''), true)) return 'Enter an address, a range or a prefix like 2001:db8::/32.'
   }
 
-  // VyOS accepts only one of these for each side.
-  const addresses = ['address', 'addressGroup', 'networkGroup', 'domainGroup'] as const
+  // VyOS accepts only one of these for each side. In a policy route, an
+  // address and a group can be combined.
+  const addresses = (
+    ['address', 'fqdn', 'addressGroup', 'networkGroup', 'domainGroup', 'remoteGroup', 'countries', 'asNumbers'] as const
+  ).filter((key) => !can.isPolicy || key.endsWith('Group'))
   const groupError = (key: (typeof addresses)[number]) =>
-    values[key].trim() &&
-    addresses.slice(0, addresses.indexOf(key)).some((other) => values[other].trim()) &&
+    addresses.includes(key) &&
+    isSet(key) &&
+    addresses.slice(0, addresses.indexOf(key)).some(isSet) &&
     "Can't be combined with another address or group."
+  const ignored = (['domainGroup', 'remoteGroup'] as const).filter(isSet)
 
   return (
-    <OptionalFieldset legend={legend} empty={Object.values(values).every((value) => value === '')}>
+    <OptionalFieldset legend={legend} empty={!(Object.keys(values) as (keyof MatchFormValues)[]).some(isSet)}>
       <Stack gap="xs">
         <SimpleGrid cols={2} spacing="xs">
           <TextField
@@ -288,14 +305,58 @@ function MatchFields({ legend, family, withMac, values, onChange }: MatchFieldsP
             {...field('networkGroup')}
             error={groupError('networkGroup')}
           />
+          {can.has('fqdn') && (
+            <TextField
+              label="Domain name"
+              placeholder="none"
+              {...field('fqdn')}
+              error={domainError(values.fqdn) ?? groupError('fqdn')}
+              hint="VyOS looks up its addresses after each firewall commit and then every 5 minutes, see Global Options. The rule matches nothing until it finds any."
+            />
+          )}
           <FirewallGroupField type="domain-group" {...field('domainGroup')} error={groupError('domainGroup')} />
+          {can.has('remoteGroup') && (
+            <FirewallGroupField
+              type="remote-group"
+              {...field('remoteGroup')}
+              error={groupError('remoteGroup')}
+              hint={`A list of addresses that VyOS loads from a web server, from Firewall > Groups.${
+                isIpv6 ? ' VyOS 2025.11 does not have this for IPv6 yet.' : ''
+              }`}
+            />
+          )}
+          {can.has('dynamicGroup') && (
+            <FirewallGroupField
+              type={isIpv6 ? 'dynamic-ipv6-address-group' : 'dynamic-address-group'}
+              {...field('dynamicGroup')}
+              hint="Addresses that other rules have added, from Firewall > Groups. Together with another condition, both have to match."
+            />
+          )}
           <FirewallGroupField
             type="port-group"
             {...field('portGroup')}
-            error={values.portGroup.trim() && values.port.trim() && "Can't be combined with a port."}
+            error={!can.isPolicy && values.portGroup.trim() && values.port.trim() && "Can't be combined with a port."}
           />
-          {withMac && (
-            <>
+        </SimpleGrid>
+        {isSet('dynamicGroup') && ignored.length > 0 && (
+          <Alert color="yellow" py="xs">
+            Next to a dynamic group, VyOS ignores the {ignored[0] === 'domainGroup' ? 'domain' : 'remote'} group. Use two
+            rules.
+          </Alert>
+        )}
+        <GeoipFields
+          values={values}
+          onChange={(changes) => onChange({ ...values, ...changes })}
+          error={groupError(values.countries.length > 0 ? 'countries' : 'asNumbers')}
+          blocks={blocks}
+          guardsRouter={guardsRouter}
+        />
+        <OptionalFieldset
+          legend={can.has('macAddressMask') ? 'MAC address and masks' : 'MAC address'}
+          empty={!values.macAddress && !values.macAddressMask && !values.macGroup && !values.addressMask}
+        >
+          <SimpleGrid cols={{ base: 1, xs: 2 }} spacing="xs" verticalSpacing="xs">
+            {(!can.isPolicy || legend === 'Source') && (
               <TextField
                 label="MAC address"
                 placeholder="any"
@@ -305,11 +366,33 @@ function MatchFields({ legend, family, withMac, values, onChange }: MatchFieldsP
                   !isMacAddress(values.macAddress.trim().replace(/^!/, '')) &&
                   'Enter an address like 00:11:22:33:44:55.'
                 }
+                hint="Only known for devices in a network of the router. With ! in front, everything but that."
               />
-              <FirewallGroupField type="mac-group" {...field('macGroup')} />
-            </>
-          )}
-        </SimpleGrid>
+            )}
+            <FirewallGroupField type="mac-group" {...field('macGroup')} />
+            {can.has('macAddressMask') && (
+              <TextField
+                label="MAC address mask"
+                placeholder="ff:ff:ff:ff:ff:ff"
+                {...field('macAddressMask')}
+                error={
+                  macError(values.macAddressMask) ??
+                  (values.macAddressMask.trim() && !values.macAddress.trim() && 'Needs a MAC address.')
+                }
+                hint="Which part of the MAC address has to match: ff:ff:ff:00:00:00 for all devices of a manufacturer. VyOS 2025.11 does not have this yet."
+              />
+            )}
+            {can.has('addressMask') && (
+              <TextField
+                label="Address mask"
+                placeholder={isIpv6 ? '::ffff:ffff:ffff:ffff' : '0.0.0.255'}
+                {...field('addressMask')}
+                error={ipAddressError(values.addressMask, isIpv6 ? 'IPv6' : 'IPv4')}
+                hint={`Which part of the address or of the address group has to match: ${isIpv6 ? '::ffff:ffff:ffff:ffff for the same device with any prefix' : '0.0.0.255 with the address 0.0.0.11 for the .11 of every network'}.`}
+              />
+            )}
+          </SimpleGrid>
+        </OptionalFieldset>
       </Stack>
     </OptionalFieldset>
   )

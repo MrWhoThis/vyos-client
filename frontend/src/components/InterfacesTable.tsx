@@ -1,6 +1,6 @@
 import { Badge, Text } from '@mantine/core'
 import { Fragment } from 'react'
-import { formatBytes, formatThroughput } from '../lib/formatBytes'
+import { formatBytes, formatLinkSpeed, formatThroughput } from '../lib/formatBytes'
 import { errorCount, formatValidity } from '../lib/interfaceState'
 import { isEthernetInterface } from '../lib/interfaceType'
 import { compareNames, compareNumbers, compareStrings } from '../lib/sortable'
@@ -158,13 +158,8 @@ function describeAddresses({ addresses }: NetworkInterface) {
   )
 }
 
-/** Link speed as network gear reports it: 1000 -> "1 Gbit/s". */
-function formatLinkSpeed(mbps: number): string {
-  return mbps < 1000 ? `${mbps} Mbit/s` : `${mbps / 1000} Gbit/s`
-}
-
 /** Screen readers get the labels instead of the arrows. */
-function DownUp({ down, up, labels }: { down: string; up: string; labels: [string, string] }) {
+export function DownUp({ down, up, labels }: { down: string; up: string; labels: [string, string] }) {
   return (
     <>
       <span className="whitespace-nowrap">

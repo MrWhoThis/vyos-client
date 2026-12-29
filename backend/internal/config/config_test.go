@@ -782,3 +782,49 @@ func TestSessionSecretIsEphemeral(t *testing.T) {
 		t.Error("expected non-ephemeral when SESSION_SECRET is set")
 	}
 }
+
+func TestLoad_ReplacesPublishedSessionSecret(t *testing.T) {
+	for _, published := range []string{
+		"local-dev-session-secret-change-me",
+		"dev-secret-at-least-32-bytes-long",
+		"e2e-test-session-secret-not-for-production-0123456789",
+		"e2e-dev-vm-session-secret-not-for-production-0123456789",
+		"<GENERATE-A-LONG-RANDOM-STRING>",
+		"CHANGE-ME-TO-A-LONG-RANDOM-VALUE",
+	} {
+		cfg, err := config.Load(fakeEnv(map[string]string{"VYOS_API_KEY": "test-key", "SESSION_SECRET": published}))
+		if err != nil {
+			t.Errorf("%q: Load: %v", published, err)
+			continue
+		}
+		if string(cfg.SessionSecret) == published || len(cfg.SessionSecret) < 32 {
+			t.Errorf("%q wasn't replaced by a random secret", published)
+		}
+		if !cfg.SessionSecretIsPublished || !cfg.SessionSecretIsEphemeral {
+			t.Errorf("%q: published = %v, ephemeral = %v, want both", published, cfg.SessionSecretIsPublished, cfg.SessionSecretIsEphemeral)
+		}
+	}
+
+	cfg, err := config.Load(fakeEnv(map[string]string{"VYOS_API_KEY": "test-key"}))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.SessionSecretIsPublished {
+		t.Error("an unset SESSION_SECRET is reported as published")
+	}
+}
+
+func TestLoad_TLSPKICertificate(t *testing.T) {
+	for value, want := range map[string]string{"": "vyos-client", "router.lan": "router.lan", "a b": "", "a/b": ""} {
+		cfg, err := config.Load(fakeEnv(map[string]string{"VYOS_API_KEY": "test-key", "TLS_PKI_CERTIFICATE": value}))
+		if want == "" {
+			if err == nil {
+				t.Errorf("%q was accepted", value)
+			}
+			continue
+		}
+		if err != nil || cfg.TLSPKICertificate != want {
+			t.Errorf("%q: got %+v, %v, want %q", value, cfg, err, want)
+		}
+	}
+}

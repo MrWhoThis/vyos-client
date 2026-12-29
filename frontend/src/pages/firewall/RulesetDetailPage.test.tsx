@@ -28,7 +28,7 @@ const FIREWALL = {
             limit: { rate: '5/minute' },
           },
           '20': { action: 'jump', 'jump-target': 'CHAIN', 'inbound-interface': { name: 'eth1' } },
-          '30': { action: 'offload', 'offload-target': 'FT', source: { fqdn: 'example.com' }, disable: {} },
+          '30': { action: 'offload', 'offload-target': 'FT', source: { geoip: { 'something-new': 'de' } }, disable: {} },
         },
       },
     },
@@ -90,7 +90,7 @@ describe('RulesetDetailPage', () => {
   it('shows the rules in their order with everything they match', async () => {
     await open()
     expect(rows()).toEqual([
-      ['10', 'accept', 'allow web', 'tcp', 'any', ':443', 'state new, other conditions'],
+      ['10', 'accept', 'allow web', 'tcp', 'any', ':443', 'state new, at most 5/minute'],
       ['20', 'jumpCHAIN', '', 'all', 'any', 'any', 'from eth1'],
       ['30', 'offloadDisabled', '', 'all', 'other conditions', 'any', ''],
     ])
@@ -135,7 +135,49 @@ describe('RulesetDetailPage', () => {
       'drop',
       'reject',
       'return',
+      'continue',
+      'jump',
     ])
+  })
+
+  it('sets a jump as the default action, and logs it', async () => {
+    await open('ipv4/custom/CHAIN')
+    await userEvent.selectOptions(choice('Default action'), 'jump')
+    await click('Queue changes')
+    expect(choice('Default jump target')).toHaveAccessibleDescription('Enter a ruleset.')
+    await fill(choice('Default jump target'), 'CHAIN')
+    expect(choice('Default jump target')).toHaveAccessibleDescription('Choose another ruleset.')
+    await fill(choice('Default jump target'), 'OTHER')
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Log the default action' }))
+    await click('Queue changes')
+    const path = ['firewall', 'ipv4', 'name', 'CHAIN']
+    expect(queuedOps()).toEqual([
+      { op: 'set', path: [...path, 'default-action'], value: 'jump' },
+      { op: 'set', path: [...path, 'default-jump-target'], value: 'OTHER' },
+      { op: 'set', path: [...path, 'default-log'] },
+    ])
+  })
+
+  it('warns before connections are not tracked', async () => {
+    load({ ipv4: { input: { filter: { rule: { '10': { action: 'accept', state: 'established' } } } } } })
+    await open('ipv4/base/input')
+    await userEvent.click(screen.getByRole('checkbox', { name: "Don't track connections" }))
+    expect(screen.getByText(/^Connection states no longer match.*you lose access/)).toBeInTheDocument()
+    await click('Queue changes')
+    expect(await screen.findByText(/^Rules of input match a connection state \(10\)/)).toBeInTheDocument()
+  })
+
+  it('warns for a custom ruleset that the traffic of the router passes', async () => {
+    load({
+      ipv4: {
+        input: { filter: { rule: { '10': { action: 'jump', 'jump-target': 'CHAIN' } } } },
+        name: { CHAIN: { rule: { '10': { action: 'accept' } } } },
+      },
+    })
+    await open('ipv4/custom/CHAIN')
+    expect(screen.getByText(/^Traffic of the router itself passes this ruleset.*Safe apply/)).toBeInTheDocument()
+    await click('Edit IPv4 ruleset CHAIN rule 10')
+    expect(drawer().getByText(/can decide whether you reach the router/)).toBeInTheDocument()
   })
 
   it('deletes a custom ruleset after it named what uses it', async () => {
@@ -312,23 +354,27 @@ describe('the rule form', () => {
     await fill(choice('Protocol'), 'tcp')
     await click('Source')
     const source = within(screen.getByRole('group', { name: 'Source' }))
+    await userEvent.click(source.getByRole('button', { name: 'MAC address and masks' }))
     await fill(source.getByRole('textbox', { name: 'MAC address' }), '!00:11:22:33:44:55')
     await userEvent.click(source.getByRole('combobox', { name: 'Address group' }))
     await userEvent.click(await screen.findByRole('option', { name: 'V4HOSTS' }))
     await click('Destination')
     await fill(within(screen.getByRole('group', { name: 'Destination' })).getByRole('textbox', { name: 'Port' }), '22')
-    await click('Interfaces and ICMP')
+    await userEvent.click(screen.getByRole('checkbox', { name: 'new' }))
+    await fill(choice('Inbound interface group'), '!LAN')
     await fill(choice('Outbound interface'), 'eth0')
     await userEvent.click(screen.getByRole('checkbox', { name: 'Log matches' }))
     await click('Queue changes')
     expect(queuedOps()).toEqual([
       { op: 'set', path: rulePath('40', 'action'), value: 'drop' },
       { op: 'set', path: rulePath('40', 'protocol'), value: 'tcp' },
+      { op: 'set', path: rulePath('40', 'state'), value: 'new', additive: true },
+      { op: 'set', path: rulePath('40', 'inbound-interface', 'group'), value: '!LAN' },
+      { op: 'set', path: rulePath('40', 'outbound-interface', 'name'), value: 'eth0' },
+      { op: 'set', path: rulePath('40', 'log') },
       { op: 'set', path: rulePath('40', 'source', 'mac-address'), value: '!00:11:22:33:44:55' },
       { op: 'set', path: rulePath('40', 'source', 'group', 'address-group'), value: 'V4HOSTS' },
       { op: 'set', path: rulePath('40', 'destination', 'port'), value: '22' },
-      { op: 'set', path: rulePath('40', 'outbound-interface', 'name'), value: 'eth0' },
-      { op: 'set', path: rulePath('40', 'log') },
     ])
   })
 
@@ -367,15 +413,188 @@ describe('the rule form', () => {
     await fill(field('Address'), '192.0.2.1')
     expect(field('Address')).toHaveAccessibleDescription(/like 2001:db8/)
     await fill(field('Address'), '!2001:db8::1/64')
-    await click('Interfaces and ICMP')
+    await click('ICMP and TCP flags')
     await fill(choice('ICMPv6 type'), 'echo-request')
     await click('Queue changes')
     const path = ['firewall', 'ipv6', 'name', 'V6', 'rule', '10']
     expect(queuedOps()).toEqual([
       { op: 'set', path: [...path, 'protocol'], value: 'ipv6-icmp' },
-      { op: 'set', path: [...path, 'source', 'address'], value: '!2001:db8::1/64' },
       { op: 'set', path: [...path, 'icmpv6', 'type-name'], value: 'echo-request' },
+      { op: 'set', path: [...path, 'source', 'address'], value: '!2001:db8::1/64' },
     ])
+  })
+
+  it('guides to what the options need', async () => {
+    await open()
+    await click('Add rule')
+    await userEvent.selectOptions(choice('Action'), 'drop')
+    await click('ICMP and TCP flags')
+    const flags = (name: string) => within(screen.getByRole('group', { name }))
+    await userEvent.click(flags('TCP flags that are set').getByRole('checkbox', { name: 'syn' }))
+    expect(choice('Protocol')).toHaveAccessibleDescription('TCP flags need tcp.')
+    await fill(choice('Protocol'), 'tcp')
+    await userEvent.click(flags('TCP flags that are not set').getByRole('checkbox', { name: 'syn' }))
+    expect(screen.getByText("Can't be set and not set: syn.")).toBeInTheDocument()
+    await userEvent.click(flags('TCP flags that are not set').getByRole('checkbox', { name: 'syn' }))
+    await fill(field('ICMP code'), '1')
+    expect(choice('Protocol')).toHaveAccessibleDescription('An ICMP type or code needs icmp.')
+    await fill(field('ICMP code'), '')
+
+    await click('Limits and time')
+    await fill(field('At most'), '0/minute')
+    expect(field('At most')).toHaveAccessibleDescription(/like 5\/minute/)
+    await fill(field('At most'), '5/minute')
+    await fill(field('Address sends more than'), '9')
+    expect(choice('In one')).toHaveAccessibleDescription('Choose a time.')
+    await userEvent.selectOptions(choice('In one'), 'minute')
+    await fill(field('Start time'), '24:00')
+    expect(field('Start time')).toHaveAccessibleDescription(/^Enter a time/)
+    await fill(field('Start time'), '08:00')
+    await fill(field('Start date'), '2026-13-01')
+    expect(field('Start date')).toHaveAccessibleDescription(/^Enter a date/)
+    await fill(field('Start date'), '')
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Monday' }))
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Friday' }))
+
+    expect(screen.queryByRole('button', { name: 'Log options' })).not.toBeInTheDocument()
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Log matches' }))
+    await click('Log options')
+    await fill(field('Bytes of each packet'), '100')
+    expect(field('Bytes of each packet')).toHaveAccessibleDescription('Only possible with a log group.')
+    await fill(field('Bytes of each packet'), '')
+    await click('Queue changes')
+    expect(queuedOps()).toEqual([
+      { op: 'set', path: rulePath('40', 'action'), value: 'drop' },
+      { op: 'set', path: rulePath('40', 'protocol'), value: 'tcp' },
+      { op: 'set', path: rulePath('40', 'limit', 'rate'), value: '5/minute' },
+      { op: 'set', path: rulePath('40', 'recent', 'count'), value: '9' },
+      { op: 'set', path: rulePath('40', 'recent', 'time'), value: 'minute' },
+      { op: 'set', path: rulePath('40', 'time', 'starttime'), value: '08:00' },
+      { op: 'set', path: rulePath('40', 'time', 'weekdays'), value: 'Monday,Friday' },
+      { op: 'set', path: rulePath('40', 'log') },
+      { op: 'set', path: rulePath('40', 'tcp', 'flags', 'syn') },
+    ])
+    expect(rows()[3]).toEqual([
+      '40',
+      'droploggedNew',
+      '',
+      'tcp',
+      'any',
+      'any',
+      'TCP flags syn, at most 5/minute, over 9/minute from the same address, Mon Fri from 08:00',
+    ])
+  }, 20_000)
+
+  it('asks for what synproxy, queue and GRE keys need', async () => {
+    await open()
+    await click('Add rule')
+    await userEvent.selectOptions(choice('Action'), 'synproxy')
+    await userEvent.click(screen.getByRole('checkbox', { name: 'new' }))
+    expect(choice('Protocol')).toHaveAccessibleDescription('synproxy needs tcp.')
+    expect(screen.getByText("synproxy can't match a connection state.")).toBeInTheDocument()
+    await fill(choice('Protocol'), 'tcp')
+    await userEvent.click(screen.getByRole('checkbox', { name: 'new' }))
+    await click('Queue changes')
+    expect(field('Segment size (MSS)')).toHaveAccessibleDescription('Enter a size.')
+
+    await userEvent.selectOptions(choice('Action'), 'queue')
+    await fill(field('Queue number'), '3')
+    await userEvent.click(screen.getByRole('checkbox', { name: /^Spread packets/ }))
+    expect(field('Queue number')).toHaveAccessibleDescription(/enter a range/)
+    await fill(field('Queue number'), '0-3')
+
+    await fill(choice('Protocol'), 'gre')
+    await click('GRE')
+    await fill(field('Tunnel key'), '7')
+    expect(field('Tunnel key')).toHaveAccessibleDescription(/^Also choose whether there is a checksum/)
+    await userEvent.selectOptions(choice('Checksum'), 'no')
+    await click('Queue changes')
+    expect(queuedOps()).toEqual([
+      { op: 'set', path: rulePath('40', 'action'), value: 'queue' },
+      { op: 'set', path: rulePath('40', 'queue'), value: '0-3' },
+      { op: 'set', path: rulePath('40', 'queue-options'), value: 'fanout', additive: true },
+      { op: 'set', path: rulePath('40', 'protocol'), value: 'gre' },
+      { op: 'set', path: rulePath('40', 'gre', 'key'), value: '7' },
+      { op: 'set', path: rulePath('40', 'gre', 'flags', 'checksum', 'unset') },
+      { op: 'set', path: rulePath('40', 'gre', 'flags', 'checksum') },
+    ])
+  }, 20_000)
+
+  it('offers only what the ruleset can do', async () => {
+    const { unmount } = await open('ipv4/base/input')
+    await click('Add rule')
+    expect(screen.queryByRole('combobox', { name: 'Outbound interface' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Change matching packets' })).not.toBeInTheDocument()
+    unmount()
+    await open('ipv6/base/output')
+    await userEvent.click(screen.getAllByRole('button', { name: 'Add rule' })[0])
+    expect(screen.queryByRole('combobox', { name: 'Inbound interface' })).not.toBeInTheDocument()
+    expect(within(choice('Action')).queryByRole('option', { name: 'synproxy' })).not.toBeInTheDocument()
+    await click('Change matching packets')
+    expect(field('Set hop limit')).toBeInTheDocument()
+  })
+
+  it('matches countries, and warns about private addresses', async () => {
+    server.use(http.get('/api/firewall/geoip-database', () => HttpResponse.json({ present: false })))
+    await open('ipv4/base/input')
+    await click('Add rule')
+    await userEvent.selectOptions(choice('Action'), 'drop')
+    await click('Source')
+    await click('Countries (GeoIP)')
+    expect(screen.queryByRole('checkbox', { name: 'Match everything except these' })).not.toBeInTheDocument()
+    await userEvent.type(choice('Countries'), 'DE{Enter}')
+    await userEvent.type(choice('Countries'), 'austria{Enter}')
+    expect(await screen.findByText(/no country database, so the rule matches nothing/)).toBeInTheDocument()
+    expect(screen.queryByText(/Private addresses/)).not.toBeInTheDocument()
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Match everything except these' }))
+    expect(screen.getByText(/Private addresses.*Accept your own networks.*lose access.*Safe apply/)).toBeInTheDocument()
+    expect(screen.getByText(/no country database, so the rule matches all addresses/)).toBeInTheDocument()
+    await fill(choice('AS numbers'), '13335')
+    await userEvent.tab()
+    expect(choice('AS numbers')).toHaveAccessibleDescription("Can't be combined with countries.")
+    await click('Remove 13335')
+    await fill(choice('Remote group'), 'LIST')
+    expect(choice('Countries')).toHaveAccessibleDescription("Can't be combined with another address or group.")
+    await fill(choice('Remote group'), '')
+    await click('Queue changes')
+    const geoip = ['firewall', 'ipv4', 'input', 'filter', 'rule', '20', 'source', 'geoip']
+    expect(queuedOps()).toEqual([
+      { op: 'set', path: ['firewall', 'ipv4', 'input', 'filter', 'rule', '20', 'action'], value: 'drop' },
+      { op: 'set', path: [...geoip, 'country-code'], value: 'de', additive: true },
+      { op: 'set', path: [...geoip, 'country-code'], value: 'at', additive: true },
+      { op: 'set', path: [...geoip, 'inverse-match'] },
+    ])
+
+    // An inversion alone would match everything.
+    await click('Edit IPv4 ruleset input rule 20')
+    await click('Remove Germany (DE)')
+    await click('Remove Austria (AT)')
+    await click('Queue changes')
+    expect(queuedOps().at(-1)).toEqual({ op: 'delete', path: geoip.slice(0, -1) })
+  })
+
+  it('adds addresses to a dynamic group, and says which groups are missing', async () => {
+    await open()
+    await click('Add rule')
+    await userEvent.selectOptions(choice('Action'), 'continue')
+    await click('Remember addresses in a dynamic group')
+    await fill(field('Remove source after'), '1h30m')
+    expect(field('Remove source after')).toHaveAccessibleDescription(/^Enter a time like/)
+    await fill(field('Remove source after'), '1h')
+    expect(choice('Add source to')).toHaveAccessibleDescription('Choose a group.')
+    await fill(choice('Add source to'), 'SEEN')
+    await click('Source')
+    await fill(choice('Dynamic group'), 'SEEN')
+    await fill(choice('Domain group'), 'NAMES')
+    expect(screen.getByText(/VyOS ignores the domain group/)).toBeInTheDocument()
+    await fill(choice('Domain group'), '')
+    await click('Queue changes')
+    expect(queuedOps().slice(1)).toEqual([
+      { op: 'set', path: rulePath('40', 'add-address-to-group', 'source-address', 'address-group'), value: 'SEEN' },
+      { op: 'set', path: rulePath('40', 'add-address-to-group', 'source-address', 'timeout'), value: '1h' },
+      { op: 'set', path: rulePath('40', 'source', 'group', 'dynamic-address-group'), value: 'SEEN' },
+    ])
+    expect(screen.getByText("IPv4 rule 40 of forward uses the dynamic group SEEN, which doesn't exist.")).toBeInTheDocument()
   })
 
   it('drops the jump target with another action', async () => {

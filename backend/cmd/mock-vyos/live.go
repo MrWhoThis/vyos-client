@@ -99,6 +99,8 @@ func interfacesOutput(elapsed time.Duration) string {
 			"flags":     []string{"LOOPBACK", "UP", "LOWER_UP"},
 			"addr_info": []map[string]any{
 				{"family": "inet", "local": "127.0.0.1", "prefixlen": 8, "scope": "host"},
+				{"family": "inet", "local": "10.255.255.254", "prefixlen": 32, "scope": "global"},
+				{"family": "inet6", "local": "::1", "prefixlen": 128, "scope": "host"},
 			},
 		},
 		{
@@ -155,11 +157,14 @@ func interfacesOutput(elapsed time.Duration) string {
 		{"eth5", "DOWN", "52:54:00:11:00:05", "", "", 0, 1500, 0, 0, 0, 0},
 		{"eth7", "UP", "52:54:00:11:00:07", "Lab, second cable", "", 0, 1500, 4.1e6, 0, 0, 0},
 		{"eth8", "UP", "52:54:00:11:00:02", "Switch, port 3", "", 0, 9000, 0, 2.2e6, 0, 0},
+		{"eth9", "UP", "52:54:00:11:00:09", "Lab, test bench", "", 0, 1500, 2.2e6, 9.1e6, 0, 0},
 		{"bond0", "UP", "52:54:00:11:00:02", "Uplink to the switch", "192.168.2.1", 24, 9000, 612.8e9, 594.1e9, 0.31, 0},
 		{"bond0.20", "UP", "52:54:00:11:00:02", "Servers", "192.168.20.1", 24, 9000, 583.5e9, 566.4e9, 0.28, 0},
 		{"bond0.30", "UP", "52:54:00:11:00:02", "Phones", "192.168.30.1", 24, 1500, 18.9e9, 19.3e9, 0.02, 0},
 		{"br0", "UP", "52:54:00:11:00:04", "Lab", "192.168.3.1", 24, 1500, 3.1e9, 9.5e9, 0.01, 0},
 		{"br0.70", "UP", "52:54:00:11:00:04", "Test devices", "192.168.70.1", 24, 1500, 1.2e9, 4.4e9, 0.005, 0},
+		{"wg0", "UNKNOWN", "", "Branch office Cologne", "10.30.255.1", 30, 1420, 18.2e9, 7.1e9, 0.01, 0},
+		{"wg1", "UNKNOWN", "", "Phones and laptops", "10.10.0.1", 24, 1420, 392e6, 5.2e9, 0.005, 0},
 	} {
 		flags := []string{"BROADCAST", "MULTICAST"}
 		if i.name != "eth1.60" {
@@ -190,5 +195,6 @@ func interfacesOutput(elapsed time.Duration) string {
 			iface["master"], iface["linkinfo"] = link.master, link.info
 		}
 	}
-	return mustJSON(interfaces)
+	interfaces = append(interfaces, virtualInterfacesOutput(elapsed)...)
+	return mustJSON(addInternetAccess(interfaces, elapsed))
 }

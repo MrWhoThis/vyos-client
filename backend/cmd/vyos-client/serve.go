@@ -19,6 +19,7 @@ import (
 	"github.com/walnuss0815/vyos-client/backend/internal/config"
 	"github.com/walnuss0815/vyos-client/backend/internal/imageupdate"
 	"github.com/walnuss0815/vyos-client/backend/internal/selfupgrade"
+	"github.com/walnuss0815/vyos-client/backend/internal/servercert"
 	"github.com/walnuss0815/vyos-client/backend/internal/vyos"
 	"github.com/walnuss0815/vyos-client/backend/internal/webapp"
 )
@@ -30,10 +31,7 @@ func runServer() error {
 	if err != nil {
 		return err
 	}
-	if cfg.SessionSecretIsEphemeral {
-		logger.Warn("SESSION_SECRET not set; a random one was generated for this run. " +
-			"All sessions will be invalidated on the next restart. Set SESSION_SECRET explicitly for session persistence across restarts.")
-	}
+	warnSessionSecret(cfg, logger)
 	if cfg.VyOSAPIURLUsesPlainHTTP {
 		logger.Warn("VYOS_API_URL uses plain http://, not https://. This is expected for local "+
 			"dev against the mock-vyos fixture, but a real VyOS API only serves HTTPS - if this "+
@@ -152,6 +150,24 @@ func runServer() error {
 		FileBrowserEnabled: cfg.FileBrowserEnabled,
 	}
 
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	hsts := func() bool { return false }
+	var tlsConfig *tls.Config
+	if cfg.TLSEnabled {
+		certificate, err := serverCertificate(ctx, cfg, vyosClient, logger)
+		if err != nil {
+			return err
+		}
+		if ctx.Err() != nil {
+			return nil
+		}
+		apiServer.Certificate = certificate
+		hsts = func() bool { return !certificate.SelfSigned() }
+		tlsConfig = &tls.Config{GetCertificate: certificate.GetCertificate, MinVersion: tls.VersionTLS12}
+	}
+
 	mux := http.NewServeMux()
 	apiHandler := apiServer.Routes()
 	// apiHandler's own internal router (api.Server.Routes) already
@@ -170,15 +186,7 @@ func runServer() error {
 	// covering /api/ and /healthz), since these headers matter most
 	// on the actual HTML document response, which webappHandler
 	// serves directly on this outer mux.
-	handler := api.SecurityHeaders(cfg.TLSEnabled)(mux)
-
-	var tlsConfig *tls.Config
-	if cfg.TLSEnabled {
-		tlsConfig, err = buildTLSConfig(cfg, logger)
-		if err != nil {
-			return err
-		}
-	}
+	handler := api.SecurityHeaders(hsts)(mux)
 
 	srv := &http.Server{
 		Addr:      cfg.ListenAddr,
@@ -196,9 +204,6 @@ func runServer() error {
 		WriteTimeout:      60 * time.Second,
 		IdleTimeout:       120 * time.Second,
 	}
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 
 	errCh := make(chan error, 1)
 	go func() {
@@ -230,6 +235,18 @@ func runServer() error {
 	return nil
 }
 
+func warnSessionSecret(cfg *config.Config, logger *slog.Logger) {
+	if cfg.SessionSecretIsPublished {
+		logger.Warn("SESSION_SECRET is an example value from this project's documentation or scripts, " +
+			"so anyone could forge a login with it. It is ignored, and a random one was generated for " +
+			"this run. All sessions will be invalidated on the next restart. Set SESSION_SECRET to the " +
+			"output of `openssl rand -hex 32`.")
+	} else if cfg.SessionSecretIsEphemeral {
+		logger.Warn("SESSION_SECRET not set; a random one was generated for this run. " +
+			"All sessions will be invalidated on the next restart. Set SESSION_SECRET explicitly for session persistence across restarts.")
+	}
+}
+
 // warnInvalidAdminHash only warns, never fails startup, so an existing
 // deployment keeps starting; every login then fails until it is fixed.
 func warnInvalidAdminHash(cfg *config.Config, logger *slog.Logger) {
@@ -243,24 +260,13 @@ func warnInvalidAdminHash(cfg *config.Config, logger *slog.Logger) {
 	}
 }
 
-func buildTLSConfig(cfg *config.Config, logger *slog.Logger) (*tls.Config, error) {
+func serverCertificate(ctx context.Context, cfg *config.Config, api servercert.VyOS, logger *slog.Logger) (*servercert.Source, error) {
 	if cfg.TLSCertFile != "" && cfg.TLSKeyFile != "" {
-		cert, err := tls.LoadX509KeyPair(cfg.TLSCertFile, cfg.TLSKeyFile)
-		if err != nil {
-			return nil, fmt.Errorf("loading TLS certificate: %w", err)
-		}
-		return &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}, nil
+		return servercert.FromFiles(cfg.TLSCertFile, cfg.TLSKeyFile)
 	}
 	if cfg.TLSCertFile != "" || cfg.TLSKeyFile != "" {
 		logger.Warn("only one of TLS_CERT_FILE/TLS_KEY_FILE is set; both are required to use your " +
-			"own certificate, so a self-signed certificate is used instead.")
+			"own certificate, so it is ignored.")
 	}
-
-	logger.Warn("no TLS_CERT_FILE/TLS_KEY_FILE configured; generating a self-signed certificate. " +
-		"This is fine for evaluation, but browsers will show a certificate warning; mount a real certificate for production use.")
-	cert, err := generateSelfSignedCert()
-	if err != nil {
-		return nil, fmt.Errorf("generating self-signed certificate: %w", err)
-	}
-	return &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}, nil
+	return servercert.New(ctx, api, cfg.TLSPKICertificate, cfg.SessionSecret, logger)
 }

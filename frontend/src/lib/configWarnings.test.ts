@@ -1,17 +1,37 @@
 import { describe, expect, it } from 'vitest'
 import { buildConfigWarningFacts, evaluateConfigWarnings, type ConfigWarningInputs } from './configWarnings'
 import type { FirewallRuleset } from './firewallTypes'
+import { entryPages } from './searchEntries'
+import { searchPages } from './searchPages'
 import { parseHttps } from './serviceHttpsForm'
 import { parseSnmp } from './serviceSnmpForm'
 import { parseSsh } from './serviceSshForm'
 import type { SystemUser } from './systemTypes'
 
 function ruleset(overrides: Partial<FirewallRuleset> = {}): FirewallRuleset {
-  return { id: 'input', kind: 'base', family: 'ipv4', rules: [], ...overrides }
+  return {
+    id: 'input',
+    kind: 'base',
+    family: 'ipv4',
+    defaultLog: false,
+    disableConntrack: false,
+    rules: [],
+    ...overrides,
+  }
 }
 
 function user(overrides: Partial<SystemUser> = {}): SystemUser {
-  return { username: 'alice', disabled: false, hasPassword: false, hasPlaintextPassword: false, publicKeys: [], ...overrides }
+  return {
+    username: 'alice',
+    disabled: false,
+    hasPassword: false,
+    hasPlaintextPassword: false,
+    publicKeys: [],
+    hasOtpKey: false,
+    principals: [],
+    operatorGroups: [],
+    ...overrides,
+  }
 }
 
 function inputs(overrides: Partial<ConfigWarningInputs> = {}): ConfigWarningInputs {
@@ -129,7 +149,7 @@ describe('evaluateConfigWarnings: SNMP weak community rule', () => {
 describe('evaluateConfigWarnings: empty-secret user rule', () => {
   it('flags an enabled user with no password and no SSH key', () => {
     const warnings = evaluateConfigWarnings(inputs({ users: [user()] }))
-    expect(warnings).toEqual([{ id: 'user-no-auth-alice', message: expect.stringContaining('alice') }])
+    expect(warnings).toEqual([{ id: 'user-no-auth-alice', message: expect.stringContaining('alice'), to: '/system/users' }])
   })
 
   it('does not flag a user with a password set', () => {
@@ -175,6 +195,21 @@ describe('evaluateConfigWarnings: multiple rules combined', () => {
       ),
     ).toEqual([])
   })
+})
+
+it('links every warning to a page that exists', () => {
+  const warnings = evaluateConfigWarnings(
+    inputs({
+      rulesets: [ruleset({ id: 'input' }), ruleset({ id: 'forward', family: 'ipv6' })],
+      ssh: { ...parseSsh(undefined), enabled: true },
+      https: { ...parseHttps(undefined), enabled: true },
+      snmp: parseSnmp({ community: { public: {} } }),
+      users: [user()],
+    }),
+  )
+  expect(warnings).toHaveLength(6)
+  const pages = [...searchPages.map(({ to }) => to), ...entryPages]
+  expect(warnings.filter(({ to }) => !pages.includes(to))).toEqual([])
 })
 
 describe('buildConfigWarningFacts', () => {

@@ -4,9 +4,10 @@ import { descriptionError, numberError } from '../../lib/fieldChecks'
 import {
   interfaceAddressError,
   macError,
+  staticAddressError,
   type InterfaceFormat,
-  type InterfaceValues,
 } from '../../lib/interfaceConfigForm'
+import type { InterfaceOptions } from '../../lib/interfaceOptions'
 import { queueChanges } from '../../store/pendingChanges'
 import CheckField from '../CheckField'
 import FormDrawer from '../FormDrawer'
@@ -19,17 +20,19 @@ export interface TypeFieldsProps<V> {
   name: string
   isNew: boolean
   values: V
-  update: (changed: Partial<V>) => void
+  update: (changed: Partial<InterfaceOptions> | Partial<V>) => void
   submitted: boolean
 }
 
-interface InterfaceFormProps<V extends InterfaceValues> {
+export interface InterfaceFormProps<V extends InterfaceOptions> {
   /** What it is, such as "bond" or "VLAN". */
   kind: string
   format: InterfaceFormat<V>
   /** undefined = adding a new one. */
   iface?: V
   nameLabel?: string
+  /** What the router calls the interface, if the name is only a part of it. */
+  interfaceName?: (name: string) => string
   /** The name of `iface`, or one to suggest. */
   initialName: string
   /** What is wrong with the name of a new one, if anything. */
@@ -41,21 +44,45 @@ interface InterfaceFormProps<V extends InterfaceValues> {
   notice?: ReactNode
   /** The fields that only this type of interface has. */
   Fields?: ComponentType<TypeFieldsProps<V>>
+  /** The less common fields, below the others. */
+  Options?: ComponentType<TypeFieldsProps<V>>
+  /** The common fields that this type doesn't have. */
+  without?: ('dhcp' | 'vrf' | 'mtu' | 'mac' | 'disabled')[]
+  addressHint?: string
+  mtuHint?: (values: V) => string
+  /** For types that get their address when they connect. Their VRF and MTU
+   * are in `Options`. */
+  isDialUp?: boolean
+  defaultMtu?: string
+  /** What is wrong with the MTU, beyond the usual. */
+  checkMtu?: (values: V) => string | undefined
+  /** The default route that the interface brings, as a text that changes with
+   * it. */
+  defaultRoute?: (values: V) => string | undefined
   onClose: () => void
 }
 
 /** The drawer to add or edit an interface or a VLAN. */
-export default function InterfaceForm<V extends InterfaceValues>({
+export default function InterfaceForm<V extends InterfaceOptions>({
   kind,
   format,
   iface,
   nameLabel = 'Name',
+  interfaceName = (name) => name,
   initialName,
   checkName,
   path,
   target,
   notice,
   Fields,
+  Options,
+  without = [],
+  addressHint = 'Addresses with a prefix length. Choose dhcp or dhcpv6 to get one from the network.',
+  mtuHint = () => "The size of the largest packet in bytes. A VLAN can't have more than its interface.",
+  isDialUp,
+  defaultMtu = '1500',
+  checkMtu,
+  defaultRoute,
   onClose,
 }: InterfaceFormProps<V>) {
   const [nameInput, setNameInput] = useState(initialName)
@@ -64,9 +91,12 @@ export default function InterfaceForm<V extends InterfaceValues>({
   const name = nameInput.trim()
   const ops = format.toOps(path(name), iface, values)
 
-  function update(changed: Partial<InterfaceValues> | Partial<V>) {
+  function update(changed: Partial<InterfaceOptions> | Partial<V>) {
     setValues((v) => ({ ...v, ...changed }))
   }
+
+  const has = (field: (typeof without)[number]) => !without.includes(field)
+  const typeProps = { name: interfaceName(name), isNew: !iface, values, update }
 
   function queue() {
     const description = values.description.trim()
@@ -80,6 +110,10 @@ export default function InterfaceForm<V extends InterfaceValues>({
     <FormDrawer
       title={iface ? `Edit ${target(name)}` : `Add ${kind}`}
       dirty={iface ? ops.length > 0 : name !== initialName || values !== format.blank}
+      warning={
+        defaultRoute?.(values) !== (iface && defaultRoute?.(iface)) &&
+        'This can change the default route of the router. If you reach this app from another network, you can lose access. Use Safe apply for such a change.'
+      }
       onSubmit={queue}
       onClose={onClose}
     >
@@ -104,36 +138,47 @@ export default function InterfaceForm<V extends InterfaceValues>({
               error={descriptionError(values.description)}
             />
           </SimpleGrid>
-          {Fields && <Fields name={name} isNew={!iface} values={values} update={update} submitted={submitted} />}
-          <ListField
-            label="Addresses"
-            placeholder="192.0.2.1/24"
-            suggestions={['dhcp', 'dhcpv6']}
-            value={values.addresses}
-            onChange={(addresses) => update({ addresses })}
-            check={interfaceAddressError}
-            hint="Addresses with a prefix length. Choose dhcp or dhcpv6 to get one from the network."
-          />
-          <SimpleGrid cols={2} spacing="xs">
-            <VrfField value={values.vrf} onChange={(vrf) => update({ vrf })} />
-            <TextField
-              label="MTU"
-              inputMode="numeric"
-              placeholder="1500"
-              value={values.mtu}
-              onChange={(mtu) => update({ mtu })}
-              error={numberError(values.mtu, 68, 16000)}
-              hint="The size of the largest packet in bytes. A VLAN can't have more than its interface."
-            />
-            <TextField
-              label="MAC address"
-              value={values.mac}
-              onChange={(mac) => update({ mac })}
-              error={macError(values.mac)}
-              hint="Only to use another one than the interface has by itself."
-            />
-          </SimpleGrid>
-          <CheckField label="Disabled" value={values.disabled} onChange={(disabled) => update({ disabled })} />
+          {Fields && <Fields {...typeProps} submitted={submitted} />}
+          {!isDialUp && (
+            <>
+              <ListField
+                label="Addresses"
+                placeholder="192.0.2.1/24"
+                suggestions={has('dhcp') ? ['dhcp', 'dhcpv6'] : []}
+                value={values.addresses}
+                onChange={(addresses) => update({ addresses })}
+                check={has('dhcp') ? interfaceAddressError : staticAddressError}
+                hint={addressHint}
+              />
+              <SimpleGrid cols={2} spacing="xs">
+                {has('vrf') && <VrfField value={values.vrf} onChange={(vrf) => update({ vrf })} />}
+                {has('mtu') && (
+                  <TextField
+                    label="MTU"
+                    inputMode="numeric"
+                    placeholder={defaultMtu}
+                    value={values.mtu}
+                    onChange={(mtu) => update({ mtu })}
+                    error={numberError(values.mtu, 68, 16000) ?? checkMtu?.(values)}
+                    hint={mtuHint(values)}
+                  />
+                )}
+                {has('mac') && (
+                  <TextField
+                    label="MAC address"
+                    value={values.mac}
+                    onChange={(mac) => update({ mac })}
+                    error={macError(values.mac)}
+                    hint="Only to use another one than the interface has by itself."
+                  />
+                )}
+              </SimpleGrid>
+            </>
+          )}
+          {Options && <Options {...typeProps} submitted={submitted} />}
+          {has('disabled') && (
+            <CheckField label="Disabled" value={values.disabled} onChange={(disabled) => update({ disabled })} />
+          )}
         </Stack>
       )}
     </FormDrawer>

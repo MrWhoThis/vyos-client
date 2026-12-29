@@ -63,6 +63,7 @@ it.each([
   ['port forwarding', 'NAT › Destination'],
   ['Masquerade', 'NAT › Source'],
   ['reboot', 'System › Power'],
+  ['broker', 'Interfaces › Tunnels'],
   ['leases dhcpv6', 'DHCPv6 server › Leases'],
   ['ssh', 'Service › SSH'],
   ['dashboard', 'Dashboard'],
@@ -76,7 +77,7 @@ it.each(['conntrack', 'sessions', 'connections'])('finds both lists of connectio
 })
 
 it('finds other words only by their start', () => {
-  expect(titles('vlan')).toEqual(['Interfaces › Ethernet'])
+  expect(titles('vlan')).toEqual(['Interfaces › Ethernet', 'Interfaces › Bridge'])
   expect(titles('lan')).toBeUndefined()
 })
 

@@ -1,5 +1,7 @@
 import { asArray, isRecord } from './configTree'
 import { treeAddress } from './configTreeLink'
+import { DNS_RECORD_TYPES } from './dnsRecordForm'
+import { groupPath } from './firewallParse'
 import { GROUP_TYPES, groupTypeTitle } from './firewallTypes'
 import { isMaskedPath, isSensitiveLeaf, MASK_PLACEHOLDER } from './masking'
 import { QOS_POLICY_TYPES } from './qosPolicyForm'
@@ -28,10 +30,22 @@ const ROWS: Row[] = [
     [`interfaces ${type} * vif-s *`, 'VLAN $1.$2'],
     [`interfaces ${type} * vif-s * vif-c *`, 'VLAN $1.$2.$3'],
   ]),
+  ['interfaces wireguard *', 'WireGuard $1', '/interfaces/wireguard'],
+  ['interfaces wireguard * peer *', 'WireGuard peer $2 of $1', '/interfaces/wireguard'],
+  ['interfaces openvpn *', 'OpenVPN $1', '/interfaces/openvpn'],
+  ['interfaces openvpn * server client *', 'OpenVPN client $2 of $1', '/interfaces/openvpn'],
+  ['interfaces pppoe *', 'PPPoE $1', '/interfaces/pppoe'],
+  ['interfaces tunnel *', 'Tunnel $1', '/interfaces/more/tunnels'],
+  ['interfaces vti *', 'VTI interface $1', '/interfaces/more/vti'],
+  ['interfaces dummy *', 'Dummy interface $1', '/interfaces/more/dummy'],
+  ['interfaces loopback *', 'Loopback interface $1', '/interfaces/more/loopback'],
   ['vrf name *', 'VRF $1', '/interfaces/vrfs'],
 
   ['protocols static route *', 'Static route $1', '/protocols/static'],
   ['protocols static route6 *', 'Static route $1', '/protocols/static'],
+  ['protocols static table *', 'Routing table $1', '/protocols/static/$1'],
+  ['protocols static table * route *', 'Table $1 route $2', '/protocols/static/$1'],
+  ['protocols static table * route6 *', 'Table $1 route $2', '/protocols/static/$1'],
   ['protocols bgp parameters', 'BGP settings', '/protocols/bgp'],
   ['protocols bgp neighbor *', 'BGP neighbor $1', '/protocols/bgp'],
   ['protocols bgp peer-group *', 'BGP peer group $1', '/protocols/bgp'],
@@ -62,11 +76,12 @@ const ROWS: Row[] = [
 
   ['high-availability vrrp group *', 'VRRP group $1', '/high-availability/vrrp'],
   ['high-availability vrrp sync-group *', 'Sync group $1', '/high-availability/vrrp'],
+  ['high-availability virtual-server *', 'Virtual server $1', '/high-availability/virtual-servers'],
   ['service conntrack-sync', 'Conntrack-sync', '/high-availability/conntrack-sync'],
 
   ['firewall zone *', 'Zone $1', '/firewall/zones'],
   ['firewall global-options', 'Global options', '/firewall/global-options'],
-  ...GROUP_TYPES.map((type): Row => [`firewall group ${type} *`, `${groupTypeTitle(type)} $1`, '/firewall/groups']),
+  ...GROUP_TYPES.map((type): Row => [groupPath(type, '*').join(' '), `${groupTypeTitle(type)} $1`, '/firewall/groups']),
   ...FAMILIES.flatMap(([family, label]) => [
     ...['forward', 'input', 'output'].flatMap((chain): Row[] => {
       const page = `/firewall/rulesets/${family}/base/${chain}`
@@ -82,6 +97,9 @@ const ROWS: Row[] = [
   ['nat source rule *', 'Source rule $1', '/nat/source'],
   ['nat destination rule *', 'Destination rule $1', '/nat/destination'],
   ['nat static rule *', 'Static rule $1', '/nat/static'],
+  ['nat66 source rule *', 'NAT66 source rule $1', '/nat/nat66'],
+  ['nat66 destination rule *', 'NAT66 destination rule $1', '/nat/nat66'],
+  ['nat64 source rule *', 'NAT64 rule $1', '/nat/nat64'],
 
   ['vpn ipsec ike-group *', 'IKE group $1', '/vpn/ipsec-crypto'],
   ['vpn ipsec esp-group *', 'ESP group $1', '/vpn/ipsec-crypto'],
@@ -121,25 +139,48 @@ const ROWS: Row[] = [
     [`policy ${node} *`, `${kind} $1`, `/policy/${page}`],
     [`policy ${node} * rule *`, `${kind} $1 rule $2`, `/policy/${page}`],
   ]),
+  ...FAMILIES.flatMap(([family, label]): Row[] => {
+    const node = family === 'ipv6' ? 'route6' : 'route'
+    const page = `/policy/routes/${family}/$1`
+    return [
+      [`policy ${node} *`, `${label} policy route $1`, page],
+      [`policy ${node} * rule *`, `${label} policy route $1 rule $2`, page],
+    ]
+  }),
   ['policy local-route rule *', 'IPv4 local route rule $1', '/policy/local-route'],
   ['policy local-route6 rule *', 'IPv6 local route rule $1', '/policy/local-route'],
 
   ['pki ca *', 'Certificate authority $1', '/pki/cas'],
   ['pki certificate *', 'Certificate $1', '/pki/certificates'],
   ['pki key-pair *', 'Key pair $1', '/pki/key-material'],
+  ['pki openvpn shared-secret *', 'OpenVPN key $1', '/pki/key-material'],
+  ['pki openssh *', 'OpenSSH key $1', '/pki/key-material'],
   ['pki dh *', 'DH parameters $1', '/pki/key-material'],
 
   ...['dhcp-server', 'dhcpv6-server'].flatMap((server): Row[] => {
     const page = `/service/${server}/networks/$1`
     return [
+      [`service ${server}`, 'Settings', `/service/${server}/networks`],
       [`service ${server} shared-network-name *`, 'Network $1', page],
       [`service ${server} shared-network-name * subnet * static-mapping *`, '$1 reservation $3', page],
     ]
   }),
+  ['service dhcp-server high-availability', 'High availability', '/service/dhcp-server/networks'],
+  ['service dhcp-server client-class *', 'Client class $1', '/service/dhcp-server/classes'],
+  ['service dhcp-server dynamic-dns-update forward-domain *', 'DNS zone $1', '/service/dhcp-server/dns-updates'],
+  ['service dhcp-server dynamic-dns-update reverse-domain *', 'DNS zone $1', '/service/dhcp-server/dns-updates'],
+  ['service dhcp-server dynamic-dns-update tsig-key *', 'DNS update key $1', '/service/dhcp-server/dns-updates'],
   ['service dhcp-relay', 'DHCP relay', '/service/dhcp-relay'],
   ['service dhcpv6-relay', 'DHCPv6 relay', '/service/dhcp-relay#dhcpv6-relay'],
-  ['service dns forwarding', 'Settings', '/service/dns-forwarding'],
-  ['service dns forwarding domain *', 'Domain $1', '/service/dns-forwarding'],
+  ['service dns forwarding', 'Settings', '/service/dns-forwarding/settings'],
+  ['service dns forwarding domain *', 'Forwarded domain $1', '/service/dns-forwarding/settings'],
+  ['service dns forwarding zone-cache *', 'Loaded zone $1', '/service/dns-forwarding/settings'],
+  ['service dns forwarding authoritative-domain *', 'Own domain $1', '/service/dns-forwarding/records/$1'],
+  ...DNS_RECORD_TYPES.map((type): Row => [
+    `service dns forwarding authoritative-domain * records ${type} *`,
+    `${type.toUpperCase()} record $2.$1`,
+    '/service/dns-forwarding/records/$1',
+  ]),
   ['service dns dynamic name *', 'Update $1', '/service/dns-dynamic'],
   ['service router-advert interface *', 'Interface $1', '/service/router-advert/$1'],
   ['service ndp-proxy interface *', 'Interface $1', '/service/ndp-proxy'],
@@ -174,7 +215,19 @@ const ROWS: Row[] = [
   ['system static-host-mapping host-name *', 'Static host name $1', '/system/general'],
   ['system login user *', 'User $1', '/system/users'],
   ['system syslog local', 'Local log', '/system/syslog'],
+  ['system syslog console', 'Console log', '/system/syslog'],
   ['system syslog remote *', 'Log server $1', '/system/syslog'],
+  ['system task-scheduler task *', 'Scheduled task $1', '/system/more/tasks'],
+  ['system config-management commit-archive', 'Commit archive', '/system/more/commit-archive'],
+  ['system login banner', 'Login banners', '/system/more/login'],
+  ['system login operator-group *', 'Operator group $1', '/system/more/login'],
+  ['system login radius server *', 'Login RADIUS server $1', '/system/more/remote-login'],
+  ['system login tacacs server *', 'Login TACACS+ server $1', '/system/more/remote-login'],
+  ['system option', 'System options', '/system/more/options'],
+  ['system proxy', 'Proxy of the router', '/system/more/options'],
+  ['system sysctl parameter *', 'Kernel parameter $1', '/system/more/options'],
+  ['system console device *', 'Serial console $1', '/system/more/options'],
+  ['system watchdog', 'Watchdog', '/system/more/options'],
 ]
 
 /** The pages that the search can open for an entry. */
@@ -218,6 +271,21 @@ function rowEntry([, title, page]: Row, path: string[], names: string[]): Search
   const to = page ? fill(page, encodeURIComponent) : treeAddress(path)
   const own = title.split(' ').findLast((word) => word.includes(`$${names.length}`))
   return { group: areaOf(to), title: fill(title), name: own ? fill(own) : '', facts: [], to }
+}
+
+/** The entry that a path belongs to, if it has a row. */
+export function entryAt(path: string[]): SearchItem | undefined {
+  const names: string[] = []
+  let node: PathNode | undefined = root
+  let entry: SearchItem | undefined
+  for (const [i, key] of path.entries()) {
+    const exact: PathNode | undefined = node.children.get(key)
+    node = exact ?? node.children.get('*')
+    if (!node) break
+    if (!exact) names.push(key)
+    if (node.row) entry = rowEntry(node.row, path.slice(0, i + 1), names)
+  }
+  return entry
 }
 
 function treeEntry(path: string[], name: string): SearchItem {
