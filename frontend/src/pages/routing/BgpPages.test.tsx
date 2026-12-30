@@ -589,7 +589,9 @@ describe('the live state of the BGP neighbors', () => {
   it('links to the live routes of the connected neighbors', async () => {
     showStates(live('192.0.2.10', { state: 'Established' }), live('192.0.2.2', {}), live('198.51.100.9', { state: 'Established' }))
     render('neighbors')
-    expect(await screen.findByRole('button', { name: 'Show the routes of BGP neighbor 192.0.2.10' })).toBeEnabled()
+    const button = await screen.findByRole('button', { name: 'Show the routes of BGP neighbor 192.0.2.10' })
+    await userEvent.hover(button)
+    expect(await screen.findByRole('tooltip')).toHaveTextContent(/^Show routes$/)
     expect(screen.getByRole('button', { name: 'Show the routes of BGP neighbor 198.51.100.9' })).toBeEnabled()
     expect(screen.queryByRole('button', { name: 'Show the routes of BGP neighbor 192.0.2.2' })).not.toBeInTheDocument()
   })
