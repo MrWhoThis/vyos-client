@@ -119,3 +119,10 @@ describe('DataTable', () => {
     expect(names()[0]).toBe('appPort: 8080Protocol: tcpHits: 0')
   })
 })
+
+it('only breaks long names', () => {
+  const long = 'a-long-name-of-more-than-20-characters'
+  renderTable({ rows: [{ name: '192.168.100.128/25', port: 1 }, { name: long, port: 2 }] })
+  expect(screen.getByText('192.168.100.128/25')).toHaveStyle({ overflowWrap: 'break-word' })
+  expect(screen.getByText(long)).toHaveStyle({ overflowWrap: 'anywhere' })
+})

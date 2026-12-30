@@ -49,6 +49,10 @@ interface DataTableProps<T> {
   rowProps?: (index: number) => TableTrProps
 }
 
+/** Long names can break anywhere, or the table would get too wide. Short ones,
+ * such as an IPv4 prefix, stay whole and take the space from other columns. */
+const wrapOf = (name: ReactNode) => (typeof name === 'string' && name.length <= 20 ? 'break-word' : 'anywhere')
+
 /** A table that moves the columns after the name below it when the screen is
  * narrow. */
 export default function DataTable<T>({
@@ -111,7 +115,7 @@ export default function DataTable<T>({
                 <ValueCell key={column.label} column={column} row={row} />
               ))}
               <Table.Td ff={nameColumn.mono ? 'monospace' : undefined}>
-                <Group gap={6} style={{ overflowWrap: 'anywhere' }}>
+                <Group gap={6} style={{ overflowWrap: wrapOf(nameColumn.render(row)) }}>
                   {row.queued === 'deleted' ? (
                     <Text span inherit td="line-through">
                       {nameColumn.render(row)}
