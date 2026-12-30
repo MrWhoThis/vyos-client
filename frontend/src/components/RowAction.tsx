@@ -25,7 +25,8 @@ const KINDS = {
   reveal: { label: 'Reveal', icon: IconEye },
   up: { label: 'Move up', icon: IconArrowUp },
   down: { label: 'Move down', icon: IconArrowDown },
-  routes: { label: 'Show the routes of', icon: IconRoute },
+  // The tooltip doesn't name the target.
+  routes: { label: 'Show the routes of', tooltip: 'Show routes', icon: IconRoute },
   hide: { label: 'Hide', icon: IconEyeOff },
 }
 
@@ -43,9 +44,10 @@ interface RowActionProps {
 
 /** An icon button at the end of a DataTable row. */
 export default function RowAction({ kind, target, onClick, loading, disabled }: RowActionProps) {
-  const { label, icon: Icon } = KINDS[kind]
+  const { label, icon: Icon, ...rest } = KINDS[kind]
+  const tooltip = 'tooltip' in rest ? rest.tooltip : label
   return (
-    <Tooltip label={label}>
+    <Tooltip label={tooltip}>
       <ActionIcon
         aria-label={`${label} ${target}`}
         onClick={disabled ? undefined : onClick}
