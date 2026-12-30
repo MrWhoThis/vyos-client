@@ -207,6 +207,20 @@ test('exchanges filtered routes with a neighbor through real VyOS commits', asyn
   await expect(tableRow(neighbors, 'eth1').getByRole('cell').nth(1)).toHaveText(/^Shut down/)
   await expect(page.getByRole('region', { name: 'Other live neighbors' })).toHaveCount(0)
 
+  // The routes in both directions, seen from both routers.
+  const liveRoutes = page.getByRole('region', { name: 'IPv4 routes' })
+  await tableRow(neighbors, '192.0.2.2').getByRole('button', { name: /^Show the routes/ }).click()
+  await expect(tableRow(liveRoutes, '198.51.100.0/25')).toContainText('this router')
+  await expect(tableRow(liveRoutes, '100.64.0.0/16')).toHaveCount(1)
+  await choiceField(page.getByRole('main'), 'Routes').selectOption('Accepted from the neighbor')
+  await expect(tableRow(liveRoutes, '203.0.113.0/25 *')).toContainText('65002')
+  await expect(tableRow(liveRoutes, '203.0.113.128/25')).toHaveCount(0)
+  await choiceField(page.getByRole('main'), 'Routes').selectOption('Rejected by the filters')
+  await expect(page.getByText(/switch on “Keep received routes”/)).toBeVisible()
+  await page.goto(`/protocols/bgp/live-routes?vrf=${VRF}&neighbor=192.0.2.1`)
+  await expect(tableRow(liveRoutes, '203.0.113.128/25')).toContainText('this router')
+  await page.goto('/protocols/bgp')
+
   // Without a filter of its own, the neighbor keeps that of the group.
   drawer = await openDrawer(page, 'Edit BGP neighbor 192.0.2.2')
   await textField(drawer, 'Description').fill('e2e')

@@ -5,7 +5,7 @@ import { getBgpNeighbors, type BgpNeighborState } from '../lib/vyosApi'
 import { useLiveState } from './useLiveState'
 import { useQueuedConfig } from './useQueuedConfig'
 
-const queryKey = ['bgp-neighbors']
+const queryKey = ['bgp-neighbors', '']
 
 // FRR shortens IPv6 addresses, the configuration has them as they were typed.
 const toKey = (name: string) => ipv6ToInt(name) ?? name
@@ -19,7 +19,7 @@ export function useBgpNeighborStates() {
   const configured = new Set(names.map(toKey))
   const query = useLiveState({
     queryKey,
-    queryFn: getBgpNeighbors,
+    queryFn: () => getBgpNeighbors(),
     enabled: parseBgp(committed).enabled,
   })
   const { data, isError, isFetching } = query

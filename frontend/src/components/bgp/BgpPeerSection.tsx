@@ -15,6 +15,7 @@ import {
 } from '../../lib/bgpForm'
 import { keptEntries } from '../../lib/formFields'
 import type { Queued } from '../../lib/queuedRows'
+import { bgpStatus } from '../../lib/routingNeighborState'
 import { compareNames } from '../../lib/sortable'
 import type { BgpNeighborState as State } from '../../lib/vyosApi'
 import DataTable, { type Column } from '../DataTable'
@@ -23,6 +24,7 @@ import RowAction from '../RowAction'
 import Section from '../Section'
 import BgpNeighborState from './BgpNeighborState'
 import BgpPeerForm from './BgpPeerForm'
+import BgpRoutesAction from './BgpRoutesAction'
 
 const KINDS = {
   neighbor: {
@@ -144,8 +146,10 @@ export default function BgpPeerSection({
         )}
         actions={(peer) => {
           const target = `BGP ${noun} ${peer.name}`
+          const state = stateOf?.(peer.name)
           return (
             <>
+              {state && bgpStatus(state) === 'established' && <BgpRoutesAction neighbor={state.name} />}
               {peer.queued !== 'deleted' && (
                 <RowAction kind="edit" target={target} onClick={() => setForm({ peer })} />
               )}

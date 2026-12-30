@@ -38,6 +38,8 @@ export const OTHER_WORDS: Record<string, string> = {
   '/protocols/bgp/peer-groups': 'templates neighbors',
   '/protocols/bgp/networks':
     'announce advertise redistribute aggregate address summary route leaking vrf import vpn route distinguisher target',
+  '/protocols/bgp/live-routes':
+    'advertised received accepted filtered rejected routes prefixes neighbor peer vrf as path soft reconfiguration',
   '/protocols/bgp/settings':
     'router id system as timers best path multipath ecmp med local preference distance dampening confederation graceful restart route reflector listen range dynamic neighbors bmp monitoring',
   '/protocols/more/bfd': 'bidirectional detection fast failover neighbor lost bgp ospf static route timers',

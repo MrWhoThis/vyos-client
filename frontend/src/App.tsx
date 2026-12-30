@@ -103,6 +103,7 @@ const CAsPage = lazyPage(() => import('./pages/pki/CAsPage'))
 const CertificatesPage = lazyPage(() => import('./pages/pki/CertificatesPage'))
 const DefaultsPage = lazyPage(() => import('./pages/pki/DefaultsPage'))
 const KeyMaterialPage = lazyPage(() => import('./pages/pki/KeyMaterialPage'))
+const BgpLiveRoutesPage = lazyPage(() => import('./pages/routing/BgpLiveRoutesPage'))
 const BgpNeighborsPage = lazyPage(() => import('./pages/routing/BgpNeighborsPage'))
 const BgpNetworksPage = lazyPage(() => import('./pages/routing/BgpNetworksPage'))
 const BgpPeerGroupsPage = lazyPage(() => import('./pages/routing/BgpPeerGroupsPage'))
@@ -280,6 +281,7 @@ export default function App() {
           </Route>
           <Route path="/protocols/bgp" element={<BgpLayout />}>
             <Route index element={<AreaIndex to="neighbors" page={BgpPages} />} />
+            <Route path="live-routes" element={<BgpLiveRoutesPage />} />
             <Route element={<BgpPages />}>
               <Route path="neighbors" element={<BgpNeighborsPage />} />
               <Route path="peer-groups" element={<BgpPeerGroupsPage />} />

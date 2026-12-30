@@ -1664,6 +1664,17 @@ The pages below Protocols > BGP get the place of the routing protocols from
 - **No effect:** `path-limit` of an IPv6 network never reaches FRR, and the keepalive
   interval does nothing without the hold time. `parameters distance` is the same as
   the distance of IPv4.
+- **Live routes of a neighbor:** `GET /api/protocols/bgp/routes` takes `vrf`,
+  `neighbor`, `family` (`ipv4` or `ipv6`, unicast) and `kind`, and runs
+  `show bgp [vrf <name>] <family> neighbors <neighbor>` with `advertised-routes`,
+  `routes`, `received-routes` or `filtered-routes`. FRR has JSON for them, but VyOS
+  rejects a further word there, unlike after `show bgp neighbors`. So
+  `parseBGPRoutes` reads the table, by its columns, because the metric and the local
+  preference can be missing. FRR moves what is too long to the next line, writes
+  received routes one column further left, and can repeat an advertised route once per
+  path to its prefix. A route from `default-originate` isn't in the table. The last two
+  commands need `soft-reconfiguration inbound`. The page doesn't ask for more than
+  50,000 routes.
 - The BGP of the router can't be removed as long as a VRF has BGP. VyOS 2025.11
   can't delete a VRF together with its BGP.
 

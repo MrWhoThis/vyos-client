@@ -586,6 +586,14 @@ describe('the live state of the BGP neighbors', () => {
     expect(await screen.findByText('Connect')).toBeInTheDocument()
   })
 
+  it('links to the live routes of the connected neighbors', async () => {
+    showStates(live('192.0.2.10', { state: 'Established' }), live('192.0.2.2', {}), live('198.51.100.9', { state: 'Established' }))
+    render('neighbors')
+    expect(await screen.findByRole('button', { name: 'Show the routes of BGP neighbor 192.0.2.10' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Show the routes of BGP neighbor 198.51.100.9' })).toBeEnabled()
+    expect(screen.queryByRole('button', { name: 'Show the routes of BGP neighbor 192.0.2.2' })).not.toBeInTheDocument()
+  })
+
   it('keeps the configuration usable without the state', async () => {
     server.use(http.get('/api/protocols/bgp/neighbors', () => HttpResponse.json({ error: 'unreachable' }, { status: 502 })))
     render('neighbors')

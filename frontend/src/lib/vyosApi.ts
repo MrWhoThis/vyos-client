@@ -958,8 +958,47 @@ export interface BgpNeighborState {
   families: { name: string; received: number; sent?: number }[]
 }
 
-export function getBgpNeighbors(): Promise<{ neighbors: BgpNeighborState[] }> {
-  return apiRequest('/api/protocols/bgp/neighbors')
+/** The neighbors in a VRF, or with '' those of the router itself. */
+export function getBgpNeighbors(vrf = ''): Promise<{ neighbors: BgpNeighborState[] }> {
+  return apiRequest('/api/protocols/bgp/neighbors', { query: { vrf: vrf || undefined } })
+}
+
+/** Which routes of a BGP neighbor: those the router sends to it, or of those
+ * from the neighbor the ones that pass the filters, all, or the others. */
+export type BgpRouteKind = 'advertised' | 'accepted' | 'received' | 'rejected'
+
+export interface BgpRoute {
+  prefix: string
+  /** An address or an interface. Missing if it is the router itself. */
+  nextHop?: string
+  metric?: number
+  localPref?: number
+  weight: number
+  /** The AS numbers, the neighbor's first. */
+  path: string
+  origin: 'i' | 'e' | '?'
+  /** Whether BGP uses it. Only for accepted routes. */
+  best?: boolean
+}
+
+export interface BgpRoutesResponse {
+  routes: BgpRoute[]
+  /** There is also a default route, which isn't in the list. */
+  sendsDefault?: boolean
+  /** The router doesn't keep what the neighbor sent, so it can't tell. */
+  notKept?: boolean
+}
+
+export interface BgpRoutesQuery {
+  /** '' for the router itself. */
+  vrf: string
+  neighbor: string
+  family: 'ipv4' | 'ipv6'
+  kind: BgpRouteKind
+}
+
+export function getBgpRoutes({ vrf, ...query }: BgpRoutesQuery): Promise<BgpRoutesResponse> {
+  return apiRequest('/api/protocols/bgp/routes', { query: { ...query, vrf: vrf || undefined } })
 }
 
 /** A neighbor of OSPF or OSPFv3 on the router. */

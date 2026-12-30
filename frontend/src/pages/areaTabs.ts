@@ -25,6 +25,7 @@ export const AREA_TABS = {
     { to: '/protocols/bgp/neighbors', label: 'Neighbors' },
     { to: '/protocols/bgp/peer-groups', label: 'Peer Groups' },
     { to: '/protocols/bgp/networks', label: 'Networks' },
+    { to: '/protocols/bgp/live-routes', label: 'Live Routes' },
     { to: '/protocols/bgp/settings', label: 'Settings' },
   ],
   loadBalancing: [

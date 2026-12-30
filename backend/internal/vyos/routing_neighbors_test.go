@@ -72,7 +72,7 @@ func TestShowBGPNeighbors(t *testing.T) {
 }`,
 	} {
 		fake.ShowOutputs["bgp neighbors json"] = answer
-		got, err := c.ShowBGPNeighbors(context.Background())
+		got, err := c.ShowBGPNeighbors(context.Background(), "")
 		if err != nil {
 			t.Fatalf("%s: %v", release, err)
 		}
@@ -92,14 +92,26 @@ func TestShowBGPNeighbors(t *testing.T) {
 	}
 
 	fake.ShowOutputs["bgp neighbors json"] = "{}\n"
-	if got, err := c.ShowBGPNeighbors(context.Background()); err != nil || got == nil || len(got) != 0 {
+	if got, err := c.ShowBGPNeighbors(context.Background(), ""); err != nil || got == nil || len(got) != 0 {
 		t.Errorf("without BGP = %v, %v, want an empty list", got, err)
 	}
 	for _, text := range []string{"", "bgpd is not running\n"} {
 		fake.ShowOutputs["bgp neighbors json"] = text
-		if got, err := c.ShowBGPNeighbors(context.Background()); err == nil {
+		if got, err := c.ShowBGPNeighbors(context.Background(), ""); err == nil {
 			t.Errorf("%q = %v, want an error", text, got)
 		}
+	}
+}
+
+func TestShowBGPNeighbors_VRF(t *testing.T) {
+	fake, c := newNeighborClient(t)
+	fake.ShowOutputs["bgp vrf red neighbors json"] = `{"192.0.2.9": {"remoteAs": 65009, "bgpState": "Active", "addressFamilyInfo": {}}}`
+	got, err := c.ShowBGPNeighbors(context.Background(), "red")
+	if err != nil || len(got) != 1 || got[0].Name != "192.0.2.9" {
+		t.Errorf("got %+v, %v", got, err)
+	}
+	if got, err := c.ShowBGPNeighbors(context.Background(), "a b"); err == nil {
+		t.Errorf("invalid name = %v, want an error", got)
 	}
 }
 

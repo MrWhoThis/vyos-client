@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-// BGPNeighbor is the live state of one BGP neighbor in the default VRF.
+// BGPNeighbor is the live state of one BGP neighbor.
 type BGPNeighbor struct {
 	// Name is the address, or the interface of a neighbor that is
 	// configured by its interface.
@@ -39,10 +39,18 @@ type BGPNeighborFamily struct {
 	Sent *int64 `json:"sent,omitempty"`
 }
 
-// ShowBGPNeighbors returns all neighbors that FRR knows, also those that
-// connected from a listen range. Without BGP there are none.
-func (c *Client) ShowBGPNeighbors(ctx context.Context) ([]BGPNeighbor, error) {
-	text, err := c.Show(ctx, []string{"bgp", "neighbors", "json"})
+// ShowBGPNeighbors returns all neighbors that FRR knows in the VRF, or with ""
+// those of the router itself, also those that connected from a listen range.
+// Without BGP there are none.
+func (c *Client) ShowBGPNeighbors(ctx context.Context, vrf string) ([]BGPNeighbor, error) {
+	command := []string{"bgp"}
+	if vrf != "" {
+		if !IsVRFName(vrf) {
+			return nil, fmt.Errorf("vyos: invalid VRF name %q", vrf)
+		}
+		command = append(command, "vrf", vrf)
+	}
+	text, err := c.Show(ctx, append(command, "neighbors", "json"))
 	if err != nil {
 		return nil, err
 	}
