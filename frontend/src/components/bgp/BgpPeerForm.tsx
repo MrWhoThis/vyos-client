@@ -1,4 +1,4 @@
-import { Alert, Fieldset, SimpleGrid, Stack } from '@mantine/core'
+import { Alert, SimpleGrid, Stack } from '@mantine/core'
 import { useState } from 'react'
 import { useInterfaceNames } from '../../hooks/useInterfaceNames'
 import {
@@ -6,83 +6,151 @@ import {
   bgpPeerPath,
   bgpPeerToOps,
   blankBgpPeer,
-  isInterfaceNeighbor,
+  canBeReflectorClient,
+  isInternalAs,
+  isShutDown,
+  neighborNameError,
+  peerPasswordError,
   remoteAsError,
+  restartsSession,
+  SESSION_ENDS,
+  unfilteredFamilies,
+  type Bgp,
   type BgpPeer,
   type BgpPeerFamily,
   type BgpPeerKind,
   type BgpPeerValues,
 } from '../../lib/bgpForm'
-import { descriptionError, newNameError, numberError } from '../../lib/fieldChecks'
+import { descriptionError, newNameError } from '../../lib/fieldChecks'
+import { keptEntries } from '../../lib/formFields'
 import type { Queued } from '../../lib/queuedRows'
 import { queueChanges } from '../../store/pendingChanges'
-import CheckField from '../CheckField'
 import FormDrawer from '../FormDrawer'
-import InterfaceField from '../InterfaceField'
 import SecretField from '../SecretField'
 import SelectField from '../SelectField'
 import SuggestField from '../SuggestField'
 import TextField from '../TextField'
+import BgpPeerFamilyFields from './BgpPeerFamilyFields'
+import BgpPeerOptions from './BgpPeerOptions'
 
 interface BgpPeerFormProps {
+  root: string[]
   kind: BgpPeerKind
   noun: string
   /** undefined = adding a new one. */
-  peer?: BgpPeer
+  peer?: Queued<BgpPeer>
   /** All peers of the kind. */
   peers: Queued<BgpPeer>[]
   peerGroups: Queued<BgpPeer>[]
+  /** The neighbors in the group that is edited. */
+  members?: BgpPeer[]
+  /** Whether a listen range uses the group that is edited. */
+  hasListenRange?: boolean
+  bgp: Bgp
   onClose: () => void
 }
 
-export default function BgpPeerForm({ kind, noun, peer, peers, peerGroups, onClose }: BgpPeerFormProps) {
+export default function BgpPeerForm({
+  root,
+  kind,
+  noun,
+  peer,
+  peers,
+  peerGroups,
+  members = [],
+  hasListenRange,
+  bgp,
+  onClose,
+}: BgpPeerFormProps) {
   const [nameInput, setNameInput] = useState(peer?.name ?? '')
   const [values, setValues] = useState<BgpPeerValues>(peer ?? blankBgpPeer())
   const interfaceNames = useInterfaceNames()
 
+  const isNeighbor = kind === 'neighbor'
   const name = nameInput.trim()
-  const ops = bgpPeerToOps(kind, name, peer, values)
-  const group = peerGroups.find((other) => other.name === values.peerGroup)
-  const activeFamilies = BGP_FAMILIES.filter(({ key }) => values[key].active || group?.[key].active)
+  const ops = bgpPeerToOps(root, kind, name, peer, values)
+  const groupNamed = (groupName?: string) => peerGroups.find((other) => other.name === groupName)
+  const group = groupNamed(values.peerGroup)
+  const hasFamily = BGP_FAMILIES.some(({ key }) => values[key].active || group?.[key].active)
+  const remoteAs = values.remoteAs.trim() || group?.remoteAs || ''
+  const internal = isInternalAs(remoteAs, bgp.systemAs)
+  const canReflect = canBeReflectorClient(remoteAs, bgp.systemAs)
+
+  const update = (changed: Partial<BgpPeerValues>) => setValues((v) => ({ ...v, ...changed }))
 
   function field<K extends keyof BgpPeerValues>(key: K) {
-    return {
-      value: values[key],
-      onChange: (value: BgpPeerValues[K]) => setValues((v) => ({ ...v, [key]: value })),
-    }
+    return { value: values[key], onChange: (value: BgpPeerValues[K]) => update({ [key]: value }) }
   }
 
   function nameError(submitted: boolean) {
     if (peer || (!submitted && !name)) return
-    if (!name && kind === 'neighbor') return 'Enter an address or an interface.'
-    if (kind === 'peer-group' && name && !/^[-_a-zA-Z0-9]+$/.test(name)) return 'Use only letters, digits, "-" and "_".'
-    return newNameError(name, peers)
+    if (!name && isNeighbor) return 'Enter an address or an interface.'
+    if (!isNeighbor && name && !/^[-_a-zA-Z0-9]+$/.test(name)) return 'Use only letters, digits, "-" and "_".'
+    return (isNeighbor && neighborNameError(name)) || newNameError(name, peers)
   }
 
   function asError(submitted: boolean) {
     const own = values.remoteAs.trim()
     if (own && group?.remoteAs) return `Leave this empty: ${group.name} already has remote AS ${group.remoteAs}.`
-    if (submitted && kind === 'neighbor' && !own && !group?.remoteAs) {
+    if (submitted && isNeighbor && !own && !group?.remoteAs) {
       return group ? `Enter the remote AS. ${group.name} has none either.` : 'Enter the remote AS.'
     }
+    const withOwnAs = members.filter((member) => member.remoteAs)
+    if (own && withOwnAs.length > 0) {
+      return `Leave this empty, or first take these neighbors with a remote AS of their own out of the group: ${namesOf(withOwnAs)}.`
+    }
+    const users = [namesOf(members.filter((member) => !member.remoteAs)), hasListenRange && 'a listen range']
+    if (!own && users.some(Boolean)) return `Enter the remote AS. It is needed by ${users.filter(Boolean).join(', ')}.`
     return remoteAsError(own)
   }
 
-  function multihopError() {
-    if (values.ebgpMultihop.trim() && isInterfaceNeighbor(kind, name)) return 'Not possible for a neighbor on an interface.'
-    return numberError(values.ebgpMultihop, 1, 255)
+  function groupError() {
+    if (canReflect || !group || !BGP_FAMILIES.some(({ key }) => group[key].routeReflectorClient)) return
+    return `${group.name} makes its neighbors route reflector clients. That is only possible in your own AS.`
+  }
+
+  function reflectorError() {
+    if (!canReflect) return `Only possible for ${isNeighbor ? 'a neighbor' : 'neighbors'} in your own AS.`
+    const others = members.filter((member) => !canBeReflectorClient(member.remoteAs, bgp.systemAs))
+    if (others.length > 0) return `Only possible for neighbors in your own AS, unlike ${namesOf(others)}.`
+  }
+
+  function familyErrors(family: BgpPeerFamily) {
+    const internalError = internal ? `Not possible for ${isNeighbor ? 'a neighbor' : 'neighbors'} in your own AS.` : undefined
+    return {
+      reflectorClient: family.routeReflectorClient ? reflectorError() : undefined,
+      removePrivateAs: family.removePrivateAs ? internalError : undefined,
+      asOverride: family.asOverride ? internalError : undefined,
+      addpathPerAs:
+        family.addpathPerAs && !bgp.deterministicMed
+          ? 'Switch on "Compare the MED of each AS on its own" in the settings first.'
+          : undefined,
+    }
+  }
+
+  function warning() {
+    if (!peer || peer.queued === 'new') return
+    if (isShutDown(values, group) && !isShutDown(peer, groupNamed(peer.peerGroup))) {
+      return isNeighbor
+        ? SESSION_ENDS
+        : 'This ends the sessions of all neighbors in the group, and their routes are gone. If you need them to reach this app, use Safe apply.'
+    }
+    if (restartsSession(peer, values, group)) {
+      return `This restarts ${isNeighbor ? 'the session' : 'the sessions of the group'}. Its routes are gone until the session is up again. If you need them to reach this app, use Safe apply.`
+    }
   }
 
   return (
     <FormDrawer
       title={peer ? `Edit ${noun} ${name}` : `Add ${noun}`}
       dirty={peer ? ops.length > 0 : name !== '' || ops.length > 1}
+      warning={warning()}
       onSubmit={() => queueChanges(ops, { kind: peer ? 'changed' : 'new', text: `BGP ${noun} ${name}` })}
       onClose={onClose}
     >
       {(submitted) => (
         <Stack gap="sm">
-          {kind === 'neighbor' ? (
+          {isNeighbor ? (
             <SuggestField
               label="Address or interface"
               required={!peer}
@@ -115,123 +183,103 @@ export default function BgpPeerForm({ kind, noun, peer, peers, peerGroups, onClo
               suggestions={['external', 'internal', 'auto']}
               {...field('remoteAs')}
               error={asError(submitted)}
-              hint="The number of the neighbor's network. External accepts any other than your own, internal only your own, and auto takes what the neighbor says."
+              hint="The number of the neighbor's network. External accepts any other than your own, internal only your own, and auto takes what the neighbor says (older versions of VyOS don't have auto)."
             />
-            {kind === 'neighbor' && (
+            {isNeighbor && (
               <SelectField
                 label="Peer group"
-                options={peerGroups.filter((other) => other.queued !== 'deleted').map((other) => other.name)}
+                options={keptEntries(peerGroups).map((other) => other.name)}
                 empty="None"
                 {...field('peerGroup')}
+                error={groupError()}
               />
             )}
           </SimpleGrid>
-          <TextField label="Description" {...field('description')} error={descriptionError(values.description)} />
+          <TextField
+            label="Description"
+            placeholder={group?.description && `${group.description} (from the group)`}
+            {...field('description')}
+            error={descriptionError(values.description)}
+          />
+          <SecretField
+            label="Password"
+            placeholder={group?.hasPassword ? 'set in the group' : 'none'}
+            {...field('password')}
+            isSet={!!peer?.hasPassword}
+            path={[...bgpPeerPath(root, kind, name), 'password']}
+            error={peerPasswordError(values.password ?? '')}
+            hint="The same on both sides. It protects the session against forged packets."
+          />
 
-          <Fieldset legend="Session">
-            <Stack gap="xs">
-              <SecretField
-                label="Password"
-                placeholder="none"
-                {...field('password')}
-                isSet={!!peer?.hasPassword}
-                path={[...bgpPeerPath(kind, name), 'password']}
-                error={values.password && /\s/.test(values.password) && "Can't contain spaces."}
-                hint="The same on both sides. It protects the session against forged packets."
-              />
-              <SimpleGrid cols={{ base: 1, xs: 2 }} spacing="xs">
-                <InterfaceField
-                  label="Update source"
-                  placeholder="automatic"
-                  {...field('updateSource')}
-                  hint="The interface or local address that the session comes from, such as lo or dum0."
-                />
-                <TextField
-                  label="Multihop TTL"
-                  inputMode="numeric"
-                  placeholder="none"
-                  {...field('ebgpMultihop')}
-                  error={multihopError()}
-                  hint="For an external neighbor that isn't directly connected: how many hops away it can be."
-                />
-              </SimpleGrid>
-              <CheckField label="Shut down" {...field('shutdown')} hint="Ends the session and keeps the settings." />
-              <CheckField
-                label="Passive"
-                {...field('passive')}
-                hint="Waits for the neighbor to connect instead of connecting to it."
-              />
-            </Stack>
-          </Fieldset>
-
-          {activeFamilies.length === 0 && (
+          {!hasFamily && (
             <Alert color="yellow" py="xs">
-              No routes are exchanged as long as neither IPv4 nor IPv6 routes are switched on
-              {kind === 'neighbor' ? ', here or in the peer group.' : ', here or for the neighbor.'}
+              No IPv4 or IPv6 routes are exchanged as long as neither of them is switched on
+              {isNeighbor ? ', here or in the peer group.' : ', here or for the neighbor.'}
             </Alert>
           )}
-          {BGP_FAMILIES.map(({ key, label }) => (
-            <FamilyFields key={key} label={label} inherited={!!group?.[key].active} {...field(key)} />
+          {BGP_FAMILIES.map((family) => (
+            <BgpPeerFamilyFields
+              key={family.key}
+              family={family}
+              group={group?.[family.key]}
+              {...field(family.key)}
+              errors={familyErrors(values[family.key])}
+            />
           ))}
+          {internal === false && <UnfilteredNote peer={values} group={group} requiresPolicy={bgp.requiresPolicy} />}
+
+          <BgpPeerOptions
+            kind={kind}
+            name={name}
+            values={values}
+            update={update}
+            group={group}
+            systemAs={bgp.systemAs}
+          />
         </Stack>
       )}
     </FormDrawer>
   )
 }
 
-interface FamilyFieldsProps {
-  label: string
-  /** Whether the peer group exchanges these routes already. */
-  inherited: boolean
-  value: BgpPeerFamily
-  onChange: (value: BgpPeerFamily) => void
+const namesOf = (peers: BgpPeer[]) => peers.map(({ name }) => name).join(', ')
+
+interface UnfilteredNoteProps {
+  peer: BgpPeerValues
+  group?: BgpPeer
+  requiresPolicy: boolean
 }
 
-function FamilyFields({ label, inherited, value, onChange }: FamilyFieldsProps) {
-  function field<K extends keyof BgpPeerFamily>(key: K) {
-    return { value: value[key], onChange: (next: BgpPeerFamily[K]) => onChange({ ...value, [key]: next }) }
-  }
+/** What happens to routes from and to another AS without a filter. */
+function UnfilteredNote({ peer, group, requiresPolicy }: UnfilteredNoteProps) {
+  const families = unfilteredFamilies(peer, group)
+  if (families.length === 0) return null
+  const namesOf = (direction: 'in' | 'out') =>
+    families
+      .filter((family) => family[direction])
+      .map(({ label }) => label)
+      .join(' and ')
+  const [received, announced] = [namesOf('in'), namesOf('out')]
 
   return (
-    <Fieldset legend={`${label} routes`}>
-      <Stack gap="xs">
-        <CheckField
-          label={inherited ? `Own settings for ${label} routes` : `Exchange ${label} routes`}
-          {...field('active')}
-          hint={
-            inherited
-              ? 'The peer group exchanges them already.'
-              : 'Switching this off removes all options of these routes, also those that are only in the Config Tree.'
-          }
-        />
-        {value.active && (
-          <>
-            <CheckField
-              label="Next hop self"
-              {...field('nexthopSelf')}
-              hint="Announces this router as the next hop, for neighbors that can't reach the original one."
-            />
-            <CheckField
-              label="Remove private AS numbers"
-              {...field('removePrivateAs')}
-              hint="From the AS path of the routes that this neighbor gets."
-            />
-            <CheckField
-              label="Keep received routes"
-              {...field('softReconfiguration')}
-              hint="Soft reconfiguration: a changed route map applies without asking the neighbor again. Needs more memory."
-            />
-            <TextField
-              label="Maximum prefixes"
-              inputMode="numeric"
-              placeholder="no limit"
-              {...field('maximumPrefix')}
-              error={numberError(value.maximumPrefix, 1, 4294967295)}
-              hint="Ends the session if the neighbor announces more."
-            />
-          </>
-        )}
-      </Stack>
-    </Fieldset>
+    <Alert color="yellow" py="xs" title="Without a filter">
+      {requiresPolicy ? (
+        <>
+          {received && <div>{received}: no received routes are accepted.</div>}
+          {announced && <div>{announced}: nothing is announced.</div>}
+          <div>The settings of BGP require a filter for neighbors in another AS.</div>
+        </>
+      ) : (
+        <>
+          {received && <div>{received}: this router accepts every route from the neighbor, also a default route.</div>}
+          {announced && (
+            <div>
+              {announced}: the neighbor gets every BGP route of this router, also those from other neighbors. Its traffic
+              to them can then go through your network.
+            </div>
+          )}
+        </>
+      )}
+    </Alert>
   )
 }

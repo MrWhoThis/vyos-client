@@ -24,10 +24,12 @@ import HighAvailabilityLayout from './pages/highavailability/HighAvailabilityLay
 import QosLayout from './pages/qos/QosLayout'
 import PolicyLayout from './pages/policy/PolicyLayout'
 import PKILayout from './pages/pki/PKILayout'
+import BgpLayout, { BgpPages } from './pages/routing/BgpLayout'
 import RoutingLayout from './pages/routing/RoutingLayout'
 import ServiceLayout from './pages/service/ServiceLayout'
 import SystemLayout from './pages/system/SystemLayout'
 import VpnLayout from './pages/vpn/VpnLayout'
+import VppLayout, { VppPages } from './pages/vpp/VppLayout'
 
 const ConfigImportPage = lazyPage(() => import('./pages/configtree/ImportPage'))
 const ConfigTreePage = lazyPage(() => import('./pages/configtree/TreePage'))
@@ -41,6 +43,7 @@ const ConnectionsPage = lazyPage(() => import('./pages/diagnostics/ConnectionsPa
 const PingPage = lazyPage(() => import('./pages/diagnostics/PingPage'))
 const ProcessesPage = lazyPage(() => import('./pages/diagnostics/ProcessesPage'))
 const TraceroutePage = lazyPage(() => import('./pages/diagnostics/TraceroutePage'))
+const FlowtablesPage = lazyPage(() => import('./pages/firewall/FlowtablesPage'))
 const GlobalOptionsPage = lazyPage(() => import('./pages/firewall/GlobalOptionsPage'))
 const GroupsPage = lazyPage(() => import('./pages/firewall/GroupsPage'))
 const RulesetDetailPage = lazyPage(() => import('./pages/firewall/RulesetDetailPage'))
@@ -49,7 +52,17 @@ const ZonesPage = lazyPage(() => import('./pages/firewall/ZonesPage'))
 const BondingPage = lazyPage(() => import('./pages/interfaces/BondingPage'))
 const BridgePage = lazyPage(() => import('./pages/interfaces/BridgePage'))
 const DummyPage = lazyPage(() => import('./pages/interfaces/DummyPage'))
+const GenevePage = lazyPage(() => import('./pages/interfaces/GenevePage'))
+const InputPage = lazyPage(() => import('./pages/interfaces/InputPage'))
+const L2tpv3Page = lazyPage(() => import('./pages/interfaces/L2tpv3Page'))
+const MacsecPage = lazyPage(() => import('./pages/interfaces/MacsecPage'))
+const PseudoEthernetPage = lazyPage(() => import('./pages/interfaces/PseudoEthernetPage'))
+const VirtualEthernetPage = lazyPage(() => import('./pages/interfaces/VirtualEthernetPage'))
+const VxlanPage = lazyPage(() => import('./pages/interfaces/VxlanPage'))
 const EthernetPage = lazyPage(() => import('./pages/interfaces/EthernetPage'))
+const SstpcPage = lazyPage(() => import('./pages/interfaces/SstpcPage'))
+const WirelessPage = lazyPage(() => import('./pages/interfaces/WirelessPage'))
+const WwanPage = lazyPage(() => import('./pages/interfaces/WwanPage'))
 const LiveStatePage = lazyPage(() => import('./pages/interfaces/LiveStatePage'))
 const LoopbackPage = lazyPage(() => import('./pages/interfaces/LoopbackPage'))
 const InterfacesMorePage = lazyPage(() => import('./pages/interfaces/MorePage'))
@@ -67,6 +80,7 @@ const SourceRulesPage = lazyPage(() => import('./pages/nat/SourceRulesPage'))
 const StaticRulesPage = lazyPage(() => import('./pages/nat/StaticRulesPage'))
 const Nat66Page = lazyPage(() => import('./pages/nat/Nat66Page'))
 const Nat64Page = lazyPage(() => import('./pages/nat/Nat64Page'))
+const CgnatPage = lazyPage(() => import('./pages/nat/CgnatPage'))
 const TranslationsPage = lazyPage(() => import('./pages/nat/TranslationsPage'))
 const WanPage = lazyPage(() => import('./pages/loadbalancing/WanPage'))
 const HaproxyPage = lazyPage(() => import('./pages/loadbalancing/HaproxyPage'))
@@ -89,12 +103,20 @@ const CAsPage = lazyPage(() => import('./pages/pki/CAsPage'))
 const CertificatesPage = lazyPage(() => import('./pages/pki/CertificatesPage'))
 const DefaultsPage = lazyPage(() => import('./pages/pki/DefaultsPage'))
 const KeyMaterialPage = lazyPage(() => import('./pages/pki/KeyMaterialPage'))
-const BGPPage = lazyPage(() => import('./pages/routing/BGPPage'))
+const BgpLiveRoutesPage = lazyPage(() => import('./pages/routing/BgpLiveRoutesPage'))
+const BgpNeighborsPage = lazyPage(() => import('./pages/routing/BgpNeighborsPage'))
+const BgpNetworksPage = lazyPage(() => import('./pages/routing/BgpNetworksPage'))
+const BgpPeerGroupsPage = lazyPage(() => import('./pages/routing/BgpPeerGroupsPage'))
+const BgpSettingsPage = lazyPage(() => import('./pages/routing/BgpSettingsPage'))
+const FailoverPage = lazyPage(() => import('./pages/routing/FailoverPage'))
 const LiveRoutesPage = lazyPage(() => import('./pages/routing/LiveRoutesPage'))
 const OSPFPage = lazyPage(() => import('./pages/routing/OSPFPage'))
 const OSPFv3Page = lazyPage(() => import('./pages/routing/OSPFv3Page'))
 const StaticRoutesPage = lazyPage(() => import('./pages/routing/StaticRoutesPage'))
 const BroadcastRelayPage = lazyPage(() => import('./pages/service/BroadcastRelayPage'))
+const ConfigSyncPage = lazyPage(() => import('./pages/service/ConfigSyncPage'))
+const PppoeServerPage = lazyPage(() => import('./pages/service/PppoeServerPage'))
+const IpoeServerPage = lazyPage(() => import('./pages/service/IpoeServerPage'))
 const ConsoleServerPage = lazyPage(() => import('./pages/service/ConsoleServerPage'))
 const DhcpClassesPage = lazyPage(() => import('./pages/service/DhcpClassesPage'))
 const DhcpDnsUpdatesPage = lazyPage(() => import('./pages/service/DhcpDnsUpdatesPage'))
@@ -121,23 +143,41 @@ const RouterAdvertPage = lazyPage(() => import('./pages/service/RouterAdvertPage
 const ServicesPage = lazyPage(() => import('./pages/service/ServicesPage'))
 const SnmpPage = lazyPage(() => import('./pages/service/SnmpPage'))
 const SshPage = lazyPage(() => import('./pages/service/SshPage'))
+const StunnelPage = lazyPage(() => import('./pages/service/StunnelPage'))
+const SuricataPage = lazyPage(() => import('./pages/service/SuricataPage'))
 const TftpPage = lazyPage(() => import('./pages/service/TftpPage'))
+const UrlFilterPage = lazyPage(() => import('./pages/service/UrlFilterPage'))
+const WebproxyPage = lazyPage(() => import('./pages/service/WebproxyPage'))
 const BackupPage = lazyPage(() => import('./pages/system/BackupPage'))
 const CommitArchivePage = lazyPage(() => import('./pages/system/CommitArchivePage'))
+const ConntrackPage = lazyPage(() => import('./pages/system/ConntrackPage'))
 const GeneralPage = lazyPage(() => import('./pages/system/GeneralPage'))
 const HardwarePage = lazyPage(() => import('./pages/system/HardwarePage'))
 const HistoryPage = lazyPage(() => import('./pages/system/HistoryPage'))
 const SystemImagesPage = lazyPage(() => import('./pages/system/ImagesPage'))
+const SystemIpOptionsPage = lazyPage(() => import('./pages/system/IpOptionsPage'))
 const LoginOptionsPage = lazyPage(() => import('./pages/system/LoginOptionsPage'))
+const ProtocolsMorePage = lazyPage(() => import('./pages/routing/MorePage'))
+const BfdPage = lazyPage(() => import('./pages/routing/BfdPage'))
+const IgmpProxyPage = lazyPage(() => import('./pages/routing/IgmpProxyPage'))
 const SystemMorePage = lazyPage(() => import('./pages/system/MorePage'))
 const SystemOptionsPage = lazyPage(() => import('./pages/system/OptionsPage'))
 const PowerPage = lazyPage(() => import('./pages/system/PowerPage'))
 const RemoteLoginPage = lazyPage(() => import('./pages/system/RemoteLoginPage'))
 const SyslogPage = lazyPage(() => import('./pages/system/SyslogPage'))
 const TasksPage = lazyPage(() => import('./pages/system/TasksPage'))
+const TrafficExportPage = lazyPage(() => import('./pages/system/TrafficExportPage'))
 const UpgradesPage = lazyPage(() => import('./pages/system/UpgradesPage'))
 const UsersPage = lazyPage(() => import('./pages/system/UsersPage'))
+const VppAclsPage = lazyPage(() => import('./pages/vpp/VppAclsPage'))
+const VppCgnatPage = lazyPage(() => import('./pages/vpp/VppCgnatPage'))
+const VppInterfacePage = lazyPage(() => import('./pages/vpp/VppInterfacePage'))
+const VppInterfacesPage = lazyPage(() => import('./pages/vpp/VppInterfacesPage'))
+const VppNat44Page = lazyPage(() => import('./pages/vpp/VppNat44Page'))
+const VppOverviewPage = lazyPage(() => import('./pages/vpp/VppOverviewPage'))
+const VppTrafficExportPage = lazyPage(() => import('./pages/vpp/VppTrafficExportPage'))
 const IpsecCryptoPage = lazyPage(() => import('./pages/vpn/IpsecCryptoPage'))
+const DmvpnPage = lazyPage(() => import('./pages/vpn/DmvpnPage'))
 const IpsecPeerPage = lazyPage(() => import('./pages/vpn/IpsecPeerPage'))
 const IpsecRemoteAccessPage = lazyPage(() => import('./pages/vpn/IpsecRemoteAccessPage'))
 const IpsecSettingsPage = lazyPage(() => import('./pages/vpn/IpsecSettingsPage'))
@@ -153,9 +193,10 @@ const WireguardStatusPage = lazyPage(() => import('./pages/vpn/WireguardStatusPa
  * redirect back until that page is loaded - on its own it would replace
  * the previous page with an empty area in the meantime. */
 function AreaIndex({ to, page: Page }: { to: string; page: ComponentType }) {
+  const { search } = useLocation()
   return (
     <>
-      <Navigate to={to} replace />
+      <Navigate to={to + search} replace />
       <Page />
     </>
   )
@@ -190,6 +231,7 @@ export default function App() {
             <Route path="rulesets/:family/:kind/:id" element={<RulesetDetailPage />} />
             <Route path="groups" element={<GroupsPage />} />
             <Route path="global-options" element={<GlobalOptionsPage />} />
+            <Route path="flowtables" element={<FlowtablesPage />} />
           </Route>
 
           <Route path="/interfaces" element={<InterfacesLayout />}>
@@ -209,6 +251,16 @@ export default function App() {
               <Route path="vti" element={<VtiPage />} />
               <Route path="dummy" element={<DummyPage />} />
               <Route path="loopback" element={<LoopbackPage />} />
+              <Route path="vxlan" element={<VxlanPage />} />
+              <Route path="geneve" element={<GenevePage />} />
+              <Route path="l2tpv3" element={<L2tpv3Page />} />
+              <Route path="macsec" element={<MacsecPage />} />
+              <Route path="pseudo-ethernet" element={<PseudoEthernetPage />} />
+              <Route path="virtual-ethernet" element={<VirtualEthernetPage />} />
+              <Route path="input" element={<InputPage />} />
+              <Route path="wireless" element={<WirelessPage />} />
+              <Route path="wwan" element={<WwanPage />} />
+              <Route path="sstpc" element={<SstpcPage />} />
             </Route>
           </Route>
 
@@ -218,9 +270,24 @@ export default function App() {
             <Route path="live" element={<LiveRoutesPage />} />
             <Route path="static" element={<StaticRoutesPage />} />
             <Route path="static/:table" element={<StaticRoutesPage />} />
-            <Route path="bgp" element={<BGPPage />} />
+            <Route path="failover" element={<FailoverPage />} />
             <Route path="ospf" element={<OSPFPage />} />
             <Route path="ospfv3" element={<OSPFv3Page />} />
+            <Route path="more" element={<MoreLayout to="/protocols/more" pages={MORE_PAGES.protocols} />}>
+              <Route index element={<ProtocolsMorePage />} />
+              <Route path="bfd" element={<BfdPage />} />
+              <Route path="igmp-proxy" element={<IgmpProxyPage />} />
+            </Route>
+          </Route>
+          <Route path="/protocols/bgp" element={<BgpLayout />}>
+            <Route index element={<AreaIndex to="neighbors" page={BgpPages} />} />
+            <Route path="live-routes" element={<BgpLiveRoutesPage />} />
+            <Route element={<BgpPages />}>
+              <Route path="neighbors" element={<BgpNeighborsPage />} />
+              <Route path="peer-groups" element={<BgpPeerGroupsPage />} />
+              <Route path="networks" element={<BgpNetworksPage />} />
+              <Route path="settings" element={<BgpSettingsPage />} />
+            </Route>
           </Route>
 
           <Route path="/nat" element={<NATLayout />}>
@@ -230,6 +297,7 @@ export default function App() {
             <Route path="static" element={<StaticRulesPage />} />
             <Route path="nat66" element={<Nat66Page />} />
             <Route path="nat64" element={<Nat64Page />} />
+            <Route path="cgnat" element={<CgnatPage />} />
             <Route path="translations" element={<TranslationsPage />} />
           </Route>
 
@@ -317,6 +385,16 @@ export default function App() {
             <Route path="event-handler" element={<EventHandlerPage />} />
             <Route path="console-server" element={<ConsoleServerPage />} />
             <Route path="monitoring" element={<MonitoringPage />} />
+            <Route path="suricata" element={<SuricataPage />} />
+            <Route path="config-sync" element={<ConfigSyncPage />} />
+            <Route path="webproxy">
+              <Route index element={<AreaIndex to="settings" page={WebproxyPage} />} />
+              <Route path="settings" element={<WebproxyPage />} />
+              <Route path="url-filter" element={<UrlFilterPage />} />
+            </Route>
+            <Route path="stunnel" element={<StunnelPage />} />
+            <Route path="pppoe-server" element={<PppoeServerPage />} />
+            <Route path="ipoe-server" element={<IpoeServerPage />} />
           </Route>
           <Route path="/system" element={<SystemLayout />}>
             <Route index element={<AreaIndex to="general" page={GeneralPage} />} />
@@ -336,6 +414,21 @@ export default function App() {
               <Route path="login" element={<LoginOptionsPage />} />
               <Route path="remote-login" element={<RemoteLoginPage />} />
               <Route path="options" element={<SystemOptionsPage />} />
+              <Route path="conntrack" element={<ConntrackPage />} />
+              <Route path="traffic-export" element={<TrafficExportPage />} />
+              <Route path="ip" element={<SystemIpOptionsPage />} />
+            </Route>
+          </Route>
+          <Route path="/system/vpp" element={<VppLayout />}>
+            <Route index element={<AreaIndex to="overview" page={VppOverviewPage} />} />
+            <Route element={<VppPages />}>
+              <Route path="overview" element={<VppOverviewPage />} />
+              <Route path="interfaces" element={<VppInterfacesPage />} />
+              <Route path="interfaces/:type" element={<VppInterfacePage />} />
+              <Route path="nat44" element={<VppNat44Page />} />
+              <Route path="cgnat" element={<VppCgnatPage />} />
+              <Route path="acls" element={<VppAclsPage />} />
+              <Route path="traffic-export" element={<VppTrafficExportPage />} />
             </Route>
           </Route>
           <Route path="/container" element={<ContainerLayout />}>
@@ -353,6 +446,7 @@ export default function App() {
             <Route path="ipsec-site-to-site/:name" element={<IpsecPeerPage />} />
             <Route path="ipsec-remote-access" element={<IpsecRemoteAccessPage />} />
             <Route path="ipsec-settings" element={<IpsecSettingsPage />} />
+            <Route path="dmvpn" element={<DmvpnPage />} />
             <Route path="l2tp" element={<L2tpPage />} />
             <Route path="pptp" element={<PptpPage />} />
             <Route path="sstp" element={<SstpPage />} />

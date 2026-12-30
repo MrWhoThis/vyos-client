@@ -24,8 +24,8 @@ const CONFIG = {
       eth1: { address: '192.168.1.1/24', description: 'LAN', vif: { '50': { description: 'Guests' } } },
       eth2: { 'vif-s': { '7': { 'vif-c': { '8': {} } } } },
     },
-    macsec: {
-      macsec0: {
+    future: {
+      future0: {
         description: 'Road warriors',
         mtu: '1420',
         security: { static: { peer: { phone: { mac: '02:00:00:00:00:42' } } } },
@@ -61,8 +61,23 @@ const CONFIG = {
       route: { '10.20.0.0/16': { 'next-hop': { '192.168.2.20': {} } } },
       table: { '100': { description: 'Second line', route: { '10.99.0.0/16': { 'next-hop': { '192.0.2.88': {} } } } } },
     },
-    bgp: { neighbor: { '203.0.113.1': { description: 'Provider' } } },
+    failover: { route: { '10.30.0.0/16': { 'next-hop': { '192.0.2.31': { check: { target: { '192.0.2.32': {} } } } } } } },
+    bgp: {
+      neighbor: { '203.0.113.1': { description: 'Provider' } },
+      'address-family': { 'ipv4-unicast': { network: { '100.64.9.0/24': {} }, redistribute: { table: { '77': {} } } } },
+    },
     ospf: { area: { '0': { network: ['192.168.2.0/24'] } }, neighbor: { '192.0.2.9': { priority: '1' } } },
+  },
+  vrf: {
+    name: {
+      red: {
+        protocols: {
+          static: { route: { '10.98.0.0/16': { 'next-hop': { '192.0.2.98': {} } } } },
+          failover: { route: { '10.97.0.0/16': {} } },
+          ospf: { area: { '1': { 'virtual-link': { '192.0.2.97': {} } } } },
+        },
+      },
+    },
   },
   container: { name: { web: { image: 'nginx' } } },
   pki: { certificate: { 'my cert': { certificate: 'MIIB' } } },
@@ -77,7 +92,9 @@ const CONFIG = {
     login: { user: { anna: { 'full-name': 'Anna Example' } }, radius: { server: { '192.0.2.99': {} } } },
     'task-scheduler': { task: { nightly: {} } },
     option: { 'keyboard-layout': 'de' },
-    conntrack: { 'table-size': '1000' },
+    wireless: { 'country-code': 'de' },
+    conntrack: { ignore: { ipv4: { rule: { 10: { description: 'busy resolver' } } } } },
+    'flow-accounting': { netflow: { server: { '192.0.2.66': {} } } },
   },
 }
 
@@ -92,6 +109,7 @@ describe('searchEntries', () => {
     ['plex', 'Firewall: IPv4 WAN-IN rule 40 -> /firewall/rulesets/ipv4/custom/WAN-IN'],
     ['192.168.1.20', 'Firewall: IPv4 WAN-IN rule 40 -> /firewall/rulesets/ipv4/custom/WAN-IN'],
     ['wan-in', 'Firewall: IPv4 ruleset WAN-IN -> /firewall/rulesets/ipv4/custom/WAN-IN'],
+    ['early drop', 'Firewall: IPv4 raw prerouting rule 5 -> /firewall/rulesets/ipv4/raw/prerouting'],
     ['management', 'Firewall: IPv4 input rule 10 -> /firewall/rulesets/ipv4/base/input'],
     ['servers', 'Firewall: Address group SERVERS -> /firewall/groups'],
     ['192.168.1.11', 'Firewall: Address group SERVERS -> /firewall/groups'],
@@ -100,6 +118,7 @@ describe('searchEntries', () => {
     ['192.168.1.1', 'Interfaces: Ethernet port eth1 -> /interfaces/ethernet'],
     ['eth1.50', 'Interfaces: VLAN eth1.50 -> /interfaces/ethernet'],
     ['guests', 'Interfaces: VLAN eth1.50 -> /interfaces/ethernet'],
+    ['eth2.7.8', 'Interfaces: VLAN eth2.7.8 -> /interfaces/ethernet'],
     ['web server', 'NAT: Destination rule 10 -> /nat/destination'],
     ['2001:db8:90::', 'NAT: NAT66 source rule 20 -> /nat/nat66'],
     ['mail v6', 'NAT: NAT66 destination rule 30 -> /nat/nat66'],
@@ -120,42 +139,48 @@ describe('searchEntries', () => {
     ['vpn.example.org', 'VPN: IPsec peer BRANCH -> /vpn/ipsec-site-to-site/BRANCH'],
     ['10.20.0.0', 'Protocols: Static route 10.20.0.0/16 -> /protocols/static'],
     ['192.168.2.20', 'Protocols: Static route 10.20.0.0/16 -> /protocols/static'],
-    ['provider', 'Protocols: BGP neighbor 203.0.113.1 -> /protocols/bgp'],
+    ['provider', 'BGP: Neighbor 203.0.113.1 -> /protocols/bgp/neighbors'],
+    ['100.64.9.0', 'BGP: Network 100.64.9.0/24 -> /protocols/bgp/networks'],
+    ['table 77', 'BGP: IPv4 redistribution of table 77 -> /protocols/bgp/networks'],
     ['192.168.2.0', 'Protocols: OSPF area 0 -> /protocols/ospf'],
+    ['192.0.2.9', 'Protocols: OSPF neighbor 192.0.2.9 -> /protocols/ospf'],
+    ['192.0.2.97', 'Protocols: VRF red OSPF virtual link 192.0.2.97 -> /protocols/ospf?vrf=red'],
     ['web container', 'Container: Container web -> /container/containers/web'],
     ['my cert', 'PKI: Certificate my cert -> /pki/certificates'],
     ['198.51.100.0/24', 'Policy: Prefix list OWN rule 10 -> /policy/prefix-lists'],
     ['second line', 'Protocols: Routing table 100 -> /protocols/static/100'],
     ['10.99.0.0', 'Protocols: Table 100 route 10.99.0.0/16 -> /protocols/static/100'],
     ['192.0.2.88', 'Protocols: Table 100 route 10.99.0.0/16 -> /protocols/static/100'],
+    ['192.0.2.32', 'Protocols: Failover route 10.30.0.0/16 -> /protocols/failover'],
+    ['192.0.2.98', 'Protocols: VRF red static route 10.98.0.0/16 -> /protocols/static?vrf=red'],
+    ['10.97.0.0', 'Protocols: VRF red failover route 10.97.0.0/16 -> /protocols/failover?vrf=red'],
     ['tv over', 'Policy: IPv4 policy route LAN rule 20 -> /policy/routes/ipv4/LAN'],
     ['192.168.1.44', 'Policy: IPv4 policy route LAN rule 20 -> /policy/routes/ipv4/LAN'],
     ['lan6 rule 30', 'Policy: IPv6 policy route LAN6 rule 30 -> /policy/routes/ipv6/LAN6'],
     ['anna', 'System: User anna -> /system/users'],
     ['edge', 'System: Host name -> /system/general'],
     ['192.0.2.53', 'System: DNS servers -> /system/general'],
+    ['busy resolver', 'System: IPv4 tracking exception 10 -> /system/more/conntrack'],
+    ['192.0.2.66', 'System: NetFlow collector 192.0.2.66 -> /system/more/traffic-export'],
   ])('finds "%s" on its page', (query, expected) => {
     expect(first(query)).toBe(expected)
   })
 
   it.each([
-    ['early drop', 'Config Tree: firewall ipv4 prerouting raw rule 5'],
-    ['eth2.7.8', 'Config Tree: VLAN eth2.7.8'],
-    ['macsec', 'Config Tree: interfaces macsec'],
-    ['macsec0', 'Config Tree: interfaces macsec macsec0'],
-    ['road warriors', 'Config Tree: interfaces macsec macsec0'],
-    ['mtu macsec0', 'Config Tree: interfaces macsec macsec0'],
-    ['02:00:00:00:00:42', 'Config Tree: interfaces macsec macsec0 security static peer phone'],
-    ['192.0.2.9', 'Config Tree: protocols ospf neighbor 192.0.2.9'],
-    ['table-size', 'Config Tree: system conntrack'],
+    ['future', 'Config Tree: interfaces future'],
+    ['future0', 'Config Tree: interfaces future future0'],
+    ['road warriors', 'Config Tree: interfaces future future0'],
+    ['mtu future0', 'Config Tree: interfaces future future0'],
+    ['02:00:00:00:00:42', 'Config Tree: interfaces future future0 security static peer phone'],
+    ['country-code', 'Config Tree: system wireless'],
   ])('finds "%s", which has no page, in the Config Tree', (query, expected) => {
     expect(first(query)?.split(' -> ')[0]).toBe(expected)
   })
 
   it('opens the Config Tree at the path', () => {
-    const { to } = searchEntries({ interfaces: { macsec: { 'a/b %': {} } } }).at(-1)!
+    const { to } = searchEntries({ interfaces: { future: { 'a/b %': {} } } }).at(-1)!
     expect(to).toMatch(/^\/config-tree\/tree#/)
-    expect(treePath(to.slice(to.indexOf('#')))).toEqual(['interfaces', 'macsec', 'a/b %'])
+    expect(treePath(to.slice(to.indexOf('#')))).toEqual(['interfaces', 'future', 'a/b %'])
   })
 
   it.each([undefined, null, {}, [], 'text'])('finds nothing in %j', (config) => {

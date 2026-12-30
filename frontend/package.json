@@ -9,7 +9,8 @@
     "lint": "oxlint",
     "preview": "vite preview",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "fields": "rm -f ../e2e/.cache/form-fields.jsonl && vitest run -c vitest.fields.config.ts"
   },
   "dependencies": {
     "@mantine/core": "^9.9.2",

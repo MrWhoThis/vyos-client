@@ -74,13 +74,18 @@ export const handlers = [
         usedBytes: 5 * 1024 ** 3,
         availBytes: 5 * 1024 ** 3,
       },
+      measuredAt: Date.now(),
     })
   }),
 
+  http.get('/api/service/suricata/rules', () => HttpResponse.json({ present: true, modified: 'Dec 29 04:30' })),
+  http.get('/api/service/webproxy/lists', () =>
+    HttpResponse.json({ categories: ['adult', 'malware'], modified: 'Dec 27 04:30' }),
+  ),
   http.get('/api/firewall/geoip-database', () => HttpResponse.json({ present: true, modified: 'Dec 24 00:15' })),
 
   http.get('/api/interfaces', () => {
-    return HttpResponse.json({ interfaces: [] })
+    return HttpResponse.json({ interfaces: [], measuredAt: Date.now() })
   }),
 
   http.get('/api/interfaces/link', () => {
@@ -116,6 +121,10 @@ export const handlers = [
 
   http.get('/api/routes', () => {
     return HttpResponse.json({ ipv4: [], ipv6: [] })
+  }),
+
+  http.get('/api/routes/kernel', () => {
+    return HttpResponse.json({ routes: [] })
   }),
 
   http.get('/api/dhcp/leases', () => {
@@ -167,12 +176,26 @@ export const handlers = [
     return HttpResponse.json({ containers: [] })
   }),
 
+  http.get('/api/vpn/dmvpn/peers', () => HttpResponse.json({ peers: [] })),
+
   http.get('/api/vpn/ipsec/tunnels', () => {
     return HttpResponse.json({ tunnels: [] })
   }),
 
   http.get('/api/vpn/users/:server', () => {
     return HttpResponse.json({ running: true, users: [] })
+  }),
+
+  http.get('/api/protocols/bfd/sessions', () => {
+    return HttpResponse.json({ sessions: [] })
+  }),
+
+  http.get('/api/protocols/igmp-proxy/status', () => {
+    return HttpResponse.json({ running: true, interfaces: [], groups: [] })
+  }),
+
+  http.get('/api/access-addresses', () => {
+    return HttpResponse.json({ client: '', clientRoute: '', clientGateways: [], gateways: [], incomplete: false })
   }),
 
   http.get('/api/protocols/:protocol/neighbors', () => {

@@ -1,4 +1,4 @@
-import { act, configure, screen, waitFor } from '@testing-library/react'
+import { act, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { useLocation } from 'react-router-dom'
@@ -7,9 +7,6 @@ import App from './App'
 import { useSessionStore } from './store/session'
 import { server } from './test/mocks/server'
 import { createTestQueryClient, renderWithProviders } from './test/testUtils'
-
-// The first test to open a page also loads its code.
-configure({ asyncUtilTimeout: 5000 })
 
 function Address() {
   const { pathname, search, hash } = useLocation()
@@ -47,7 +44,9 @@ it("opens an area's first tab from its bare URL", async () => {
 
 it.each([
   ['/routes', '/protocols/live', 'Protocols'],
-  ['/routes/bgp?a=1#b', '/protocols/bgp?a=1#b', 'Protocols'],
+  ['/routes/ospf?a=1#b', '/protocols/ospf?a=1#b', 'Protocols'],
+  ['/routes/bgp', '/protocols/bgp/neighbors', 'BGP'],
+  ['/protocols/bgp', '/protocols/bgp/neighbors', 'BGP'],
   ['/dhcp', '/service/dhcp-server/networks', 'DHCP server'],
   ['/dhcp/networks', '/service/dhcp-server/networks', 'DHCP server'],
   ['/dhcp/leases?a=1#b', '/service/dhcp-server/leases?a=1#b', 'DHCP server'],

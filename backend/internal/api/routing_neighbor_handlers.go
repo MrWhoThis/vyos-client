@@ -1,6 +1,8 @@
 package api
 
 import (
+	"context"
+	"errors"
 	"net/http"
 
 	"github.com/walnuss0815/vyos-client/backend/internal/vyos"
@@ -14,8 +16,15 @@ type ospfNeighborsResponse struct {
 	Neighbors []vyos.OSPFNeighbor `json:"neighbors"`
 }
 
+// handleBGPNeighbors answers with the neighbors in ?vrf=..., or those outside
+// of any VRF.
 func (s *Server) handleBGPNeighbors(w http.ResponseWriter, r *http.Request) {
-	neighbors, err := s.VyOS.ShowBGPNeighbors(r.Context())
+	vrf := r.URL.Query().Get("vrf")
+	if vrf != "" && !vyos.IsVRFName(vrf) {
+		writeError(w, http.StatusBadRequest, "invalid VRF name")
+		return
+	}
+	neighbors, err := s.VyOS.ShowBGPNeighbors(r.Context(), vrf)
 	if err != nil {
 		s.handleVyOSError(w, "fetching the BGP neighbors", err)
 		return
@@ -23,20 +32,74 @@ func (s *Server) handleBGPNeighbors(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, bgpNeighborsResponse{Neighbors: neighbors})
 }
 
-func (s *Server) handleOSPFNeighbors(w http.ResponseWriter, r *http.Request) {
-	neighbors, err := s.VyOS.ShowOSPFNeighbors(r.Context())
+// handleBGPNeighborRoutes answers with the routes from or to
+// ?neighbor=...&family=...&kind=..., in ?vrf=... or outside of any VRF.
+func (s *Server) handleBGPNeighborRoutes(w http.ResponseWriter, r *http.Request) {
+	params := r.URL.Query()
+	query := vyos.BGPRoutesQuery{
+		VRF: params.Get("vrf"), Neighbor: params.Get("neighbor"), Family: params.Get("family"), Kind: params.Get("kind"),
+	}
+	if !query.Valid() {
+		writeError(w, http.StatusBadRequest, "invalid VRF, neighbor, address family or kind of routes")
+		return
+	}
+	routes, err := s.VyOS.ShowBGPNeighborRoutes(r.Context(), query)
+	if errors.Is(err, vyos.ErrNoSuchBGPNeighbor) {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
 	if err != nil {
-		s.handleVyOSError(w, "fetching the OSPF neighbors", err)
+		s.handleVyOSError(w, "fetching the routes of the BGP neighbor", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, routes)
+}
+
+func (s *Server) handleOSPFNeighbors(w http.ResponseWriter, r *http.Request) {
+	s.writeOSPFNeighbors(w, r, "fetching the OSPF neighbors", s.VyOS.ShowOSPFNeighbors)
+}
+
+func (s *Server) handleOSPFv3Neighbors(w http.ResponseWriter, r *http.Request) {
+	s.writeOSPFNeighbors(w, r, "fetching the OSPFv3 neighbors", s.VyOS.ShowOSPFv3Neighbors)
+}
+
+// writeOSPFNeighbors answers with the neighbors in ?vrf=..., or those outside
+// of any VRF.
+func (s *Server) writeOSPFNeighbors(
+	w http.ResponseWriter, r *http.Request, action string,
+	show func(ctx context.Context, vrf string) ([]vyos.OSPFNeighbor, error),
+) {
+	vrf := r.URL.Query().Get("vrf")
+	if vrf != "" && !vyos.IsVRFName(vrf) {
+		writeError(w, http.StatusBadRequest, "invalid VRF name")
+		return
+	}
+	neighbors, err := show(r.Context(), vrf)
+	if err != nil {
+		s.handleVyOSError(w, action, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, ospfNeighborsResponse{Neighbors: neighbors})
 }
 
-func (s *Server) handleOSPFv3Neighbors(w http.ResponseWriter, r *http.Request) {
-	neighbors, err := s.VyOS.ShowOSPFv3Neighbors(r.Context())
+type bfdSessionsResponse struct {
+	Sessions []vyos.BFDSession `json:"sessions"`
+}
+
+func (s *Server) handleBFDSessions(w http.ResponseWriter, r *http.Request) {
+	sessions, err := s.VyOS.ShowBFDSessions(r.Context())
 	if err != nil {
-		s.handleVyOSError(w, "fetching the OSPFv3 neighbors", err)
+		s.handleVyOSError(w, "fetching the BFD sessions", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, ospfNeighborsResponse{Neighbors: neighbors})
+	writeJSON(w, http.StatusOK, bfdSessionsResponse{Sessions: sessions})
+}
+
+func (s *Server) handleIGMPProxyStatus(w http.ResponseWriter, r *http.Request) {
+	status, err := s.VyOS.ShowIGMPProxy(r.Context())
+	if err != nil {
+		s.handleVyOSError(w, "fetching the IGMP proxy status", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, status)
 }

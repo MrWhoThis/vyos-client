@@ -1343,6 +1343,25 @@ func TestRoutes_RequiresAuth(t *testing.T) {
 	}
 }
 
+func TestKernelRoutes(t *testing.T) {
+	e := newTestEnv(t)
+	e.login(t)
+	e.fakeVyOS.ShowOutputs["ip route vrf red kernel"] = "K>* 0.0.0.0/0 [0/5] via 192.0.2.2, eth1, weight 1, 00:00:08\n"
+
+	for query, want := range map[string]string{
+		"":         `{"routes":[]}`,
+		"?vrf=red": `{"routes":[{"prefix":"0.0.0.0/0","gateway":"192.0.2.2","interface":"eth1","metric":5,"selected":true}]}`,
+		"?vrf=a+b": `{"error":"invalid VRF name"}`,
+	} {
+		resp := e.doJSON(t, http.MethodGet, "/api/routes/kernel"+query, nil)
+		b, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if got := strings.TrimSpace(string(b)); got != want {
+			t.Errorf("%q: got %s, want %s", query, got, want)
+		}
+	}
+}
+
 func TestRoutes_ReturnsBothFamilies(t *testing.T) {
 	e := newTestEnv(t)
 	e.login(t)
@@ -2937,6 +2956,32 @@ func TestLogout_ClearsSession(t *testing.T) {
 	defer func() { _ = sessionResp.Body.Close() }()
 	if sessionResp.StatusCode != http.StatusUnauthorized {
 		t.Errorf("expected session to be invalidated after logout, status=%d", sessionResp.StatusCode)
+	}
+}
+
+// A poll that began before the logout answers with a renewed cookie after it.
+func TestLogout_EndsTheSessionForRunningRequests(t *testing.T) {
+	e := newTestEnv(t)
+	e.login(t)
+	u, err := url.Parse(e.server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	renewed := e.jar.Cookies(u)
+	_ = e.doJSON(t, http.MethodPost, "/api/auth/logout", nil).Body.Close()
+
+	e.jar.SetCookies(u, renewed)
+	resp := e.doJSON(t, http.MethodGet, "/api/auth/session", nil)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("the cookie of a session that was signed out: status=%d, want 401", resp.StatusCode)
+	}
+
+	e.login(t)
+	resp = e.doJSON(t, http.MethodGet, "/api/auth/session", nil)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("signing in again: status=%d", resp.StatusCode)
 	}
 }
 

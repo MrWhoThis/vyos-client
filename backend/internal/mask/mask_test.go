@@ -1,6 +1,7 @@
 package mask_test
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -84,6 +85,8 @@ func TestIsMaskedPath(t *testing.T) {
 	}{
 		{"exact leaf-name match still works", []string{"system", "login", "user", "x", "authentication", "plaintext-password"}, true},
 		{"non-sensitive leaf", []string{"system", "host-name"}, false},
+		{"password of a BGP peer group in a VRF", []string{"vrf", "name", "blue", "protocols", "bgp", "peer-group", "UP", "password"}, true},
+		{"communities of a BGP neighbor", []string{"protocols", "bgp", "neighbor", "192.0.2.1", "address-family", "ipv4-unicast", "disable-send-community", "standard"}, false},
 		{"empty path", nil, false},
 		{"sensitive identifier + generic value leaf", []string{"container", "name", "web", "environment", "DB_PASSWORD", "value"}, true},
 		{"non-sensitive identifier + generic value leaf", []string{"container", "name", "web", "environment", "TZ", "value"}, false},
@@ -316,6 +319,42 @@ func TestRedactSetCommands_SensitivePaths(t *testing.T) {
 	}
 }
 
+// The tree, the set commands and the history each have a function of their own.
+func TestVPNSecretsAreMasked(t *testing.T) {
+	for _, path := range []string{
+		"protocols ospf area 1 virtual-link 192.0.2.2 authentication plaintext-password",
+		"protocols ospf area 1 virtual-link 192.0.2.2 authentication md5 key-id 1 md5-key",
+		"vrf name red protocols ospf area 1 virtual-link 192.0.2.2 authentication md5 key-id 1 md5-key",
+		"vrf name red protocols ospf interface eth1 authentication plaintext-password",
+		"vpn l2tp remote-access authentication radius dynamic-author key",
+		"vpn sstp authentication radius server 192.0.2.9 key",
+		"vpn pptp remote-access ppp-options ipv6-peer-interface-id-secret",
+		"vpn l2tp remote-access ipsec-settings authentication x509 passphrase",
+		"service pppoe-server authentication local-users username alice password",
+		"service pppoe-server authentication radius server 192.0.2.9 key",
+		"service pppoe-server authentication radius dynamic-author key",
+		"service pppoe-server ppp-options ipv6-peer-interface-id-secret",
+		"service ipoe-server authentication radius server 192.0.2.9 key",
+		"service ipoe-server authentication radius dynamic-author key",
+		"vpn ipsec profile offices authentication pre-shared-secret",
+		"vpn ipsec authentication ppk offices secret",
+		"protocols nhrp tunnel tun0 authentication",
+	} {
+		words := strings.Fields(path)
+		last := len(words) - 1
+		tree := mask.Tree(map[string]any{words[last]: "hunter2"}, words[:last])
+		if want := map[string]any{words[last]: mask.MaskPlaceholder}; !reflect.DeepEqual(tree, want) {
+			t.Errorf("Tree(%s) = %v", path, tree)
+		}
+		if got := mask.RedactSetCommands("set " + path + " 'hunter2'"); strings.Contains(got, "hunter2") {
+			t.Errorf("RedactSetCommands = %s", got)
+		}
+		if got := mask.Words(append(words, "hunter2")); got[len(words)] != mask.MaskPlaceholder {
+			t.Errorf("Words = %v", got)
+		}
+	}
+}
+
 func TestWireGuardKeysAreMasked(t *testing.T) {
 	path := []string{"interfaces", "wireguard", "wg0"}
 	tree := mask.Tree(map[string]any{
@@ -395,6 +434,35 @@ func TestFirewallSecretsAreMasked(t *testing.T) {
 	}
 }
 
+func TestProxySecretsAreMasked(t *testing.T) {
+	for path, secret := range map[string]bool{
+		"service webproxy authentication ldap password":   true,
+		"service webproxy authentication ldap bind-dn":    false,
+		"service webproxy authentication credentials-ttl": false,
+		"service stunnel client mail options username":    true,
+		"service stunnel client mail options password":    true,
+		"service stunnel client mail psk office secret":   true,
+		"service stunnel server web psk office secret":    true,
+		"service stunnel server web psk office id":        false,
+	} {
+		words := strings.Fields(path)
+		var node any = "hunter2"
+		for i := len(words) - 1; i > 0; i-- {
+			node = map[string]any{words[i]: node}
+		}
+		// The history compares the words of the settings.
+		for view, text := range map[string]string{
+			"Tree":              fmt.Sprint(mask.Tree(node, words[:1])),
+			"RedactSetCommands": mask.RedactSetCommands("set " + path + " 'hunter2'"),
+			"Words":             fmt.Sprint(mask.Words(append(words, "hunter2"))),
+		} {
+			if strings.Contains(text, "hunter2") == secret {
+				t.Errorf("%s of %s = %s", view, path, text)
+			}
+		}
+	}
+}
+
 // In newer versions, a location of the commit archive has a name and settings.
 func TestTree_CommitArchiveLocation(t *testing.T) {
 	got := mask.Tree(map[string]any{"commit-archive": map[string]any{"location": map[string]any{"nas": map[string]any{
@@ -465,6 +533,49 @@ func TestOpenVPNSecretsAreMasked(t *testing.T) {
 	}
 }
 
+func TestMACsecKeysAreMasked(t *testing.T) {
+	path := []string{"interfaces", "macsec", "macsec0", "security"}
+	tree := mask.Tree(map[string]any{
+		// The devices send the name of the key unencrypted.
+		"mka":    map[string]any{"cak": "0123abcd", "ckn": "01", "priority": "9"},
+		"static": map[string]any{"key": "0123abcd", "peer": map[string]any{"switch": map[string]any{"key": "0123abcd", "mac": "02:00:00:00:00:01"}}},
+	}, path)
+	want := map[string]any{
+		"mka":    map[string]any{"cak": mask.MaskPlaceholder, "ckn": "01", "priority": "9"},
+		"static": map[string]any{"key": mask.MaskPlaceholder, "peer": map[string]any{"switch": map[string]any{"key": mask.MaskPlaceholder, "mac": "02:00:00:00:00:01"}}},
+	}
+	if !reflect.DeepEqual(tree, want) {
+		t.Errorf("Tree = %v, want %v", tree, want)
+	}
+	for _, leaf := range []string{"mka cak", "static key", "static peer switch key"} {
+		command := strings.Join(path, " ") + " " + leaf + " "
+		if got := mask.RedactSetCommands("set " + command + "'0123abcd'"); strings.Contains(got, "0123abcd") {
+			t.Errorf("the set commands show %s", got)
+		}
+		// The history shows the words of what a commit has changed.
+		if got := mask.Words(strings.Fields(command + "0123abcd")); got[len(got)-1] != mask.MaskPlaceholder {
+			t.Errorf("the history shows %v", got)
+		}
+	}
+}
+
+func TestLoginInProxyOptionsIsMasked(t *testing.T) {
+	path := strings.Fields("service webproxy cache-peer hq options")
+	const value, want = "no-query login=bob:hunter2 default", "no-query login=" + mask.MaskPlaceholder + " default"
+	if got := mask.Value(path, value); got != want {
+		t.Errorf("Value = %q", got)
+	}
+	if got := mask.Value(path, "no-query login=PASS"); got != "no-query login=PASS" {
+		t.Errorf("without a password = %q", got)
+	}
+	if got := mask.RedactSetCommands("set " + strings.Join(path, " ") + " '" + value + "'"); strings.Contains(got, "hunter2") {
+		t.Errorf("the set commands show %s", got)
+	}
+	if got := mask.Words(append(path, value)); got[len(got)-1] != want {
+		t.Errorf("the history shows %v", got)
+	}
+}
+
 func TestOpenSSHKeysAreMasked(t *testing.T) {
 	config := map[string]any{"pki": map[string]any{"openssh": map[string]any{"user-ca": map[string]any{
 		"private": map[string]any{"key": "b3BlbnNzaC1rZXk", "password-protected": map[string]any{}},
@@ -485,5 +596,76 @@ func TestOpenSSHKeysAreMasked(t *testing.T) {
 	// The history compares the words of the settings.
 	if got := mask.Words(append(strings.Fields(path), "b3BlbnNzaC1rZXk")); strings.Contains(got[len(got)-1], "b3Blb") {
 		t.Errorf("Words = %v", got)
+	}
+}
+
+func TestMonitoringAndSyncSecretsAreMasked(t *testing.T) {
+	telegraf := "service monitoring telegraf "
+	for path, value := range map[string]string{
+		telegraf + "influxdb authentication token":                    "hunter2",
+		telegraf + "splunk authentication token":                      "hunter2",
+		telegraf + "loki authentication password":                     "hunter2",
+		telegraf + "prometheus-client authentication password":        "hunter2",
+		telegraf + "azure-data-explorer authentication client-secret": "hunter2",
+		telegraf + "prometheus input switch password":                 "hunter2",
+		telegraf + "prometheus input switch url":                      "http://bob:hunter2@192.0.2.1/metrics",
+		telegraf + "loki url":                                         "http://bob:hunter2@192.0.2.1",
+		telegraf + "influxdb url":                                     "http://bob:hunter2@192.0.2.1",
+		"service config-sync secondary key":                           "hunter2",
+	} {
+		words := strings.Fields(path)
+		var tree any = value
+		for i := len(words) - 1; i >= 0; i-- {
+			tree = map[string]any{words[i]: tree}
+		}
+		if got := fmt.Sprint(mask.Tree(tree, nil)); strings.Contains(got, "hunter2") || !strings.Contains(got, mask.MaskPlaceholder) {
+			t.Errorf("Tree = %s", got)
+		}
+		if got := mask.RedactSetCommands("set " + path + " '" + value + "'"); strings.Contains(got, "hunter2") {
+			t.Errorf("RedactSetCommands = %s", got)
+		}
+		// The history compares the words of the settings.
+		if got := mask.Words(append(words, value)); strings.Contains(got[len(got)-1], "hunter2") {
+			t.Errorf("Words = %v", got)
+		}
+	}
+	path := strings.Fields(telegraf + "loki url")
+	if got := mask.Value(path, "http://192.0.2.1"); got != "http://192.0.2.1" {
+		t.Errorf("a URL without a login = %s", got)
+	}
+}
+
+func TestWirelessAndDialUpSecretsAreMasked(t *testing.T) {
+	for command, masked := range map[string]bool{
+		"interfaces wireless wlan0 security wpa password hunter2":                    true,
+		"interfaces wireless wlan0 security wpa passphrase hunter2":                  true,
+		"interfaces wireless wlan0 security wep key hunter2":                         true,
+		"interfaces wireless wlan0 security wpa radius server 192.0.2.9 key hunter2": true,
+		"interfaces sstpc sstpc0 authentication password hunter2":                    true,
+		"interfaces wwan wwan0 authentication password hunter2":                      true,
+		"interfaces ethernet eth0 eapol passphrase hunter2":                          true,
+		"interfaces bonding bond0 eapol passphrase hunter2":                          true,
+		// Like that of PPPoE, they tell connections apart.
+		"interfaces wireless wlan0 security wpa username hunter2": false,
+		"interfaces sstpc sstpc0 authentication username hunter2": false,
+		"interfaces wwan wwan0 authentication username hunter2":   false,
+		"interfaces wireless wlan0 ssid hunter2":                  false,
+		"interfaces ethernet eth0 eapol certificate hunter2":      false,
+	} {
+		words := strings.Fields(command)
+		path, leaf := words[:len(words)-2], words[len(words)-2]
+		// Several WEP keys are a list.
+		for _, value := range []any{"hunter2", []any{"hunter2", "hunter2"}} {
+			if got := fmt.Sprint(mask.Tree(map[string]any{leaf: value}, path)); strings.Contains(got, "hunter2") == masked {
+				t.Errorf("the tree shows %v for %s", got, command)
+			}
+		}
+		if got := mask.RedactSetCommands("set " + strings.Join(words[:len(words)-1], " ") + " 'hunter2'"); strings.Contains(got, "hunter2") == masked {
+			t.Errorf("the set commands show %s", got)
+		}
+		// The history shows the words of what a commit has changed.
+		if got := mask.Words(words); (got[len(got)-1] == mask.MaskPlaceholder) != masked {
+			t.Errorf("the history shows %v", got)
+		}
 	}
 }

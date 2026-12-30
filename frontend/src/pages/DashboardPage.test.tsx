@@ -1,10 +1,11 @@
 import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
-import { Route, Routes } from 'react-router-dom'
+import { Link, Route, Routes } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import AreaLayout from '../components/AreaLayout'
-import { useLiveChartsStore } from '../store/liveCharts'
+import LiveChartsRecorder from '../components/LiveChartsRecorder'
+import { LIVE_CHART_REFETCH_MS, SLOW_REFETCH_MS, useLiveChartsStore } from '../store/liveCharts'
 import { useRefreshSettingsStore } from '../store/refreshSettings'
 import { server } from '../test/mocks/server'
 import { createTestQueryClient, renderWithProviders } from '../test/testUtils'
@@ -39,26 +40,36 @@ const mockInfo = (info: object) =>
     ),
   )
 const mockResources = (resources: object = RESOURCES) =>
-  server.use(http.get('/api/system/resources', () => HttpResponse.json(resources)))
+  server.use(
+    http.get('/api/system/resources', () => HttpResponse.json({ ...resources, measuredAt: Date.now() })),
+  )
 const mockInterfaces = (...names: string[]) =>
-  server.use(http.get('/api/interfaces', () => HttpResponse.json({ interfaces: names.map(iface) })))
+  server.use(http.get('/api/interfaces', () => HttpResponse.json({ interfaces: names.map(iface), measuredAt: 1 })))
 
 const region = (name: string) => within(screen.getByRole('region', { name }))
 const fact = (label: string) => screen.getByText(label, { selector: 'dt' }).parentElement
 
 function renderDashboard(queryClient = createTestQueryClient()) {
   return renderWithProviders(
-    <Routes>
-      <Route element={<AreaLayout title="Dashboard" />}>
-        <Route index element={<DashboardPage />} />
-      </Route>
-    </Routes>,
+    <>
+      <Routes>
+        <Route element={<AreaLayout title="Dashboard" />}>
+          <Route index element={<DashboardPage />} />
+        </Route>
+        <Route path="/other" element="Another page" />
+      </Routes>
+      <Link to="/other">Leave</Link>
+      <Link to="/">Return</Link>
+      {/* Part of the layout around every page. */}
+      <LiveChartsRecorder />
+    </>,
     { queryClient },
   )
 }
 
 beforeEach(() => {
-  useLiveChartsStore.setState({ enabled: true, throughput: {}, baselines: {} })
+  useLiveChartsStore.setState({ enabled: true })
+  useLiveChartsStore.getState().clear()
   useRefreshSettingsStore.setState({ enabled: true, intervalSeconds: 30 })
 })
 
@@ -246,6 +257,32 @@ describe('charts', () => {
     expect(region('Memory').getByText('Memory used: 38% (6.00 / 16.00 GB)')).toBeInTheDocument()
     await userEvent.click(chartsToggle())
     expect(screen.queryByRole('img')).not.toBeInTheDocument()
+  })
+
+  it('still has the charts after a visit to another page, with what happened meanwhile', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+      const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms))
+      mockResources()
+      renderDashboard()
+      await screen.findByText('3w 2d 5h 12m 45s')
+      await pass(LIVE_CHART_REFETCH_MS + 100)
+
+      await user.click(screen.getByRole('link', { name: 'Leave' }))
+      expect(screen.getByText('Another page')).toBeInTheDocument()
+      mockResources({ ...RESOURCES, uptime: { ...RESOURCES.uptime, load1: 90 } })
+      await pass(SLOW_REFETCH_MS + 100)
+      await waitFor(() => expect(useLiveChartsStore.getState().usage.cpu.at(-1)?.v).toBe(90))
+      mockResources()
+      await user.click(screen.getByRole('link', { name: 'Return' }))
+
+      expect(region('CPU load').getByRole('img')).toHaveAccessibleName(/lowest 12%, highest 90%/)
+      expect(region('Memory').getByRole('img')).toBeInTheDocument()
+      expect(region('Storage').getByRole('img')).toBeInTheDocument()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('says that the charts are off, also when the Dashboard is opened again', async () => {

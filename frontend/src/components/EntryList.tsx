@@ -11,6 +11,8 @@ interface EntryListProps<T> {
   help?: string
   /** What one row is, such as "IPv4 pool". */
   noun: string
+  /** Such as "summaries", if it isn't the noun with an "s". */
+  plural?: string
   /** What the rows belong to, such as "L2TP". */
   area?: string
   rows: Queued<T>[]
@@ -19,6 +21,8 @@ interface EntryListProps<T> {
   badges?: (row: Queued<T>) => ReactNode
   /** What stops working without the row. */
   warning?: (row: T) => string | undefined
+  /** Whether `warning` still waits for data. */
+  loading?: boolean
   /** The EntryDrawer to add or edit a row. */
   form: (entry: T | undefined, onClose: () => void) => ReactNode
 }
@@ -28,12 +32,14 @@ export default function EntryList<T extends { name: string }>({
   title,
   help,
   noun,
+  plural = `${noun}s`,
   area,
   rows,
   path,
   columns,
   badges,
   warning,
+  loading,
   form,
 }: EntryListProps<T>) {
   const [open, setOpen] = useState<{ entry?: T }>()
@@ -52,11 +58,17 @@ export default function EntryList<T extends { name: string }>({
               {row.queued !== 'deleted' && (
                 <RowAction kind="edit" target={target} onClick={() => setOpen({ entry: row })} />
               )}
-              <DeleteAction row={row} path={path(row.name)} target={target} warning={warning?.(row)} />
+              <DeleteAction
+                row={row}
+                path={path(row.name)}
+                target={target}
+                warning={warning?.(row)}
+                disabled={loading}
+              />
             </>
           )
         }}
-        empty={`No ${noun}s yet.`}
+        empty={`No ${plural} yet.`}
       />
       {open && form(open.entry, () => setOpen(undefined))}
     </Section>

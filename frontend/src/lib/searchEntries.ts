@@ -24,11 +24,14 @@ const ROWS: Row[] = [
     ['ethernet', 'Ethernet port'],
     ['bonding', 'Bond'],
     ['bridge', 'Bridge'],
-  ].flatMap(([type, kind]): Row[] => [
-    [`interfaces ${type} *`, `${kind} $1`, `/interfaces/${type}`],
-    [`interfaces ${type} * vif *`, 'VLAN $1.$2', `/interfaces/${type}`],
-    [`interfaces ${type} * vif-s *`, 'VLAN $1.$2'],
-    [`interfaces ${type} * vif-s * vif-c *`, 'VLAN $1.$2.$3'],
+    ['pseudo-ethernet', 'Pseudo-Ethernet interface', 'more/pseudo-ethernet'],
+    ['virtual-ethernet', 'Virtual Ethernet interface', 'more/virtual-ethernet'],
+    ['wireless', 'Wi-Fi network', 'more/wireless'],
+  ].flatMap(([type, kind, page = type]): Row[] => [
+    [`interfaces ${type} *`, `${kind} $1`, `/interfaces/${page}`],
+    [`interfaces ${type} * vif *`, 'VLAN $1.$2', `/interfaces/${page}`],
+    [`interfaces ${type} * vif-s *`, 'VLAN $1.$2', `/interfaces/${page}`],
+    [`interfaces ${type} * vif-s * vif-c *`, 'VLAN $1.$2.$3', `/interfaces/${page}`],
   ]),
   ['interfaces wireguard *', 'WireGuard $1', '/interfaces/wireguard'],
   ['interfaces wireguard * peer *', 'WireGuard peer $2 of $1', '/interfaces/wireguard'],
@@ -39,6 +42,14 @@ const ROWS: Row[] = [
   ['interfaces vti *', 'VTI interface $1', '/interfaces/more/vti'],
   ['interfaces dummy *', 'Dummy interface $1', '/interfaces/more/dummy'],
   ['interfaces loopback *', 'Loopback interface $1', '/interfaces/more/loopback'],
+  ['interfaces vxlan *', 'VXLAN $1', '/interfaces/more/vxlan'],
+  ['interfaces geneve *', 'GENEVE $1', '/interfaces/more/geneve'],
+  ['interfaces l2tpv3 *', 'L2TPv3 $1', '/interfaces/more/l2tpv3'],
+  ['interfaces macsec *', 'MACsec $1', '/interfaces/more/macsec'],
+  ['interfaces input *', 'Input interface $1', '/interfaces/more/input'],
+  ['interfaces wwan *', 'Mobile connection $1', '/interfaces/more/wwan'],
+  ['interfaces sstpc *', 'SSTP connection $1', '/interfaces/more/sstpc'],
+  ['netns name *', 'Network namespace $1', '/interfaces/more/virtual-ethernet'],
   ['vrf name *', 'VRF $1', '/interfaces/vrfs'],
 
   ['protocols static route *', 'Static route $1', '/protocols/static'],
@@ -46,19 +57,58 @@ const ROWS: Row[] = [
   ['protocols static table *', 'Routing table $1', '/protocols/static/$1'],
   ['protocols static table * route *', 'Table $1 route $2', '/protocols/static/$1'],
   ['protocols static table * route6 *', 'Table $1 route $2', '/protocols/static/$1'],
-  ['protocols bgp parameters', 'BGP settings', '/protocols/bgp'],
-  ['protocols bgp neighbor *', 'BGP neighbor $1', '/protocols/bgp'],
-  ['protocols bgp peer-group *', 'BGP peer group $1', '/protocols/bgp'],
-  ['protocols bgp address-family ipv4-unicast network *', 'BGP network $1', '/protocols/bgp'],
-  ['protocols bgp address-family ipv6-unicast network *', 'BGP network $1', '/protocols/bgp'],
+  ['protocols static arp interface * address *', 'Fixed ARP entry $2', '/interfaces/neighbors'],
+  ['protocols static neighbor-proxy arp *', 'Neighbor proxy $1', '/interfaces/neighbors'],
+  ['protocols static neighbor-proxy nd *', 'Neighbor proxy $1', '/interfaces/neighbors'],
+  ['protocols bfd profile *', 'BFD profile $1', '/protocols/more/bfd'],
+  ['protocols bfd peer *', 'BFD peer $1', '/protocols/more/bfd'],
+  ['protocols igmp-proxy', 'IGMP proxy', '/protocols/more/igmp-proxy'],
+  ['protocols igmp-proxy interface *', 'IGMP proxy interface $1', '/protocols/more/igmp-proxy'],
+  ['protocols failover route *', 'Failover route $1', '/protocols/failover'],
+  ['vrf name * protocols static route *', 'VRF $1 static route $2', '/protocols/static?vrf=$1'],
+  ['vrf name * protocols static route6 *', 'VRF $1 static route $2', '/protocols/static?vrf=$1'],
+  ['vrf name * protocols failover route *', 'VRF $1 failover route $2', '/protocols/failover?vrf=$1'],
+  ['protocols bgp', 'BGP settings', '/protocols/bgp/settings'],
+  ['protocols bgp neighbor *', 'Neighbor $1', '/protocols/bgp/neighbors'],
+  ['protocols bgp peer-group *', 'Peer group $1', '/protocols/bgp/peer-groups'],
+  ['protocols bgp listen range *', 'Listen range $1', '/protocols/bgp/settings'],
+  ['protocols bgp bmp target *', 'Monitoring station $1', '/protocols/bgp/settings'],
+  ...FAMILIES.flatMap(([family, label]): Row[] => {
+    const node = `protocols bgp address-family ${family}-unicast`
+    return [
+      [node, `${label} routes`, '/protocols/bgp/networks'],
+      [`${node} network *`, 'Network $1', '/protocols/bgp/networks'],
+      [`${node} aggregate-address *`, 'Summary $1', '/protocols/bgp/networks'],
+      [`${node} redistribute *`, `${label} redistribution of $1`, '/protocols/bgp/networks'],
+      [`${node} redistribute table *`, `${label} redistribution of table $1`, '/protocols/bgp/networks'],
+      [`${node} distance`, `${label} distances`, '/protocols/bgp/settings'],
+      [`${node} maximum-paths`, `${label} paths`, '/protocols/bgp/settings'],
+    ]
+  }),
   ...[
     ['ospf', 'OSPF'],
     ['ospfv3', 'OSPFv3'],
-  ].flatMap(([node, label]): Row[] => [
-    [`protocols ${node} parameters`, `${label} settings`, `/protocols/${node}`],
-    [`protocols ${node} area *`, `${label} area $1`, `/protocols/${node}`],
-    [`protocols ${node} interface *`, `${label} interface $1`, `/protocols/${node}`],
-  ]),
+  ].flatMap(([node, label]) =>
+    [
+      ['', 'settings'],
+      [' area *', 'area $1'],
+      [' area * virtual-link *', 'virtual link $2'],
+      [' interface *', 'interface $1'],
+      [' neighbor *', 'neighbor $1'],
+      [' summary-address *', 'summary $1'],
+      [' redistribute *', 'redistribution of $1'],
+      [' redistribute table *', 'redistribution of table $1'],
+    ].flatMap(([path, title]): Row[] => [
+      [`protocols ${node}${path}`, `${label} ${title}`, `/protocols/${node}`],
+      [
+        `vrf name * protocols ${node}${path}`,
+        `VRF $1 ${label} ${title.replace(/\$(\d)/, (_, n) => `$${Number(n) + 1}`)}`,
+        `/protocols/${node}?vrf=$1`,
+      ],
+    ]),
+  ),
+
+  ['protocols nhrp tunnel *', 'DMVPN tunnel $1', '/vpn/dmvpn'],
 
   ['load-balancing wan interface-health *', 'Interface $1', '/load-balancing/wan'],
   ['load-balancing wan rule *', 'WAN rule $1', '/load-balancing/wan'],
@@ -80,14 +130,18 @@ const ROWS: Row[] = [
   ['service conntrack-sync', 'Conntrack-sync', '/high-availability/conntrack-sync'],
 
   ['firewall zone *', 'Zone $1', '/firewall/zones'],
+  ['firewall flowtable *', 'Flowtable $1', '/firewall/flowtables'],
   ['firewall global-options', 'Global options', '/firewall/global-options'],
   ...GROUP_TYPES.map((type): Row => [groupPath(type, '*').join(' '), `${groupTypeTitle(type)} $1`, '/firewall/groups']),
-  ...FAMILIES.flatMap(([family, label]) => [
-    ...['forward', 'input', 'output'].flatMap((chain): Row[] => {
+  ...[...FAMILIES, ['bridge', 'Bridge']].flatMap(([family, label]) => [
+    ...['forward', 'input', 'output', 'prerouting'].flatMap((chain): Row[] => {
       const page = `/firewall/rulesets/${family}/base/${chain}`
+      const raw = `/firewall/rulesets/${family}/raw/${chain}`
       return [
         [`firewall ${family} ${chain} filter`, `${label} ruleset ${chain}`, page],
         [`firewall ${family} ${chain} filter rule *`, `${label} ${chain} rule $1`, page],
+        [`firewall ${family} ${chain} raw`, `${label} raw ruleset ${chain}`, raw],
+        [`firewall ${family} ${chain} raw rule *`, `${label} raw ${chain} rule $1`, raw],
       ]
     }),
     [`firewall ${family} name *`, `${label} ruleset $1`, `/firewall/rulesets/${family}/custom/$1`] satisfies Row,
@@ -100,11 +154,16 @@ const ROWS: Row[] = [
   ['nat66 source rule *', 'NAT66 source rule $1', '/nat/nat66'],
   ['nat66 destination rule *', 'NAT66 destination rule $1', '/nat/nat66'],
   ['nat64 source rule *', 'NAT64 rule $1', '/nat/nat64'],
+  ['nat cgnat', 'CGNAT', '/nat/cgnat'],
+  ['nat cgnat rule *', 'CGNAT rule $1', '/nat/cgnat'],
+  ['nat cgnat pool external *', 'CGNAT public pool $1', '/nat/cgnat'],
+  ['nat cgnat pool internal *', 'CGNAT customer pool $1', '/nat/cgnat'],
 
   ['vpn ipsec ike-group *', 'IKE group $1', '/vpn/ipsec-crypto'],
   ['vpn ipsec esp-group *', 'ESP group $1', '/vpn/ipsec-crypto'],
   ['vpn ipsec authentication psk *', 'Pre-shared key $1', '/vpn/ipsec-crypto'],
   ['vpn ipsec authentication ppk *', 'Post-quantum key $1', '/vpn/ipsec-crypto'],
+  ['vpn ipsec profile *', 'DMVPN IPsec profile $1', '/vpn/dmvpn'],
   ['vpn ipsec site-to-site peer *', 'IPsec peer $1', '/vpn/ipsec-site-to-site/$1'],
   ['vpn ipsec remote-access connection *', 'Remote access $1', '/vpn/ipsec-remote-access'],
   ['vpn ipsec remote-access pool *', 'Remote access pool $1', '/vpn/ipsec-remote-access'],
@@ -130,6 +189,8 @@ const ROWS: Row[] = [
   ...[
     ['prefix-list', 'Prefix list', 'prefix-lists'],
     ['prefix-list6', 'IPv6 prefix list', 'prefix-lists'],
+    ['access-list', 'IPv4 access list', 'lists'],
+    ['access-list6', 'IPv6 access list', 'lists'],
     ['as-path-list', 'AS path list', 'lists'],
     ['community-list', 'Community list', 'lists'],
     ['extcommunity-list', 'Extended community list', 'lists'],
@@ -202,7 +263,71 @@ const ROWS: Row[] = [
   ['service console-server device *', 'Device $1', '/service/console-server'],
   ['service monitoring prometheus node-exporter', 'Prometheus node exporter', '/service/monitoring#node-exporter'],
   ['service monitoring prometheus frr-exporter', 'Prometheus FRR exporter', '/service/monitoring#frr-exporter'],
+  ['service monitoring prometheus blackbox-exporter', 'Prometheus Blackbox exporter', '/service/monitoring#blackbox-exporter'],
+  ['service monitoring prometheus blackbox-exporter modules icmp name *', 'Ping check $1', '/service/monitoring#blackbox-exporter'],
+  ['service monitoring prometheus blackbox-exporter modules dns name *', 'DNS check $1', '/service/monitoring#blackbox-exporter'],
+  ['service monitoring telegraf', 'Telegraf', '/service/monitoring#telegraf'],
   ['service monitoring zabbix-agent', 'Zabbix agent', '/service/monitoring#zabbix-agent'],
+  ['service sla owamp-server', 'OWAMP server', '/service/monitoring#owamp-server'],
+  ['service sla twamp-server', 'TWAMP server', '/service/monitoring#twamp-server'],
+  ['service suricata', 'Settings', '/service/suricata'],
+  ['service config-sync', 'Settings', '/service/config-sync'],
+  ['service webproxy', 'Settings', '/service/webproxy/settings'],
+  ['service webproxy cache-peer *', 'Other proxy $1', '/service/webproxy/settings'],
+  ['service webproxy url-filtering', 'URL filter', '/service/webproxy/url-filter'],
+  ['service webproxy url-filtering squidguard rule *', 'Filter rule $1', '/service/webproxy/url-filter'],
+  ['service webproxy url-filtering squidguard source-group *', 'Filter group $1', '/service/webproxy/url-filter'],
+  ['service webproxy url-filtering squidguard time-period *', 'Filter time $1', '/service/webproxy/url-filter'],
+  ['service stunnel server *', 'Server $1', '/service/stunnel'],
+  ['service stunnel client *', 'Client $1', '/service/stunnel'],
+  ...['pppoe-server', 'ipoe-server'].flatMap((server): Row[] => {
+    const page = `/service/${server}`
+    return [
+      [`service ${server}`, 'Settings', page],
+      [`service ${server} interface *`, 'Interface $1', page],
+      [`service ${server} client-ip-pool *`, 'Pool $1', page],
+      [`service ${server} client-ipv6-pool *`, 'Pool $1', page],
+      [`service ${server} authentication radius server *`, 'RADIUS server $1', page],
+    ]
+  }),
+  ['service pppoe-server authentication local-users username *', 'User $1', '/service/pppoe-server'],
+  ['service ipoe-server authentication interface * mac *', 'Device $2 on $1', '/service/ipoe-server'],
+
+  ['service monitoring prometheus vpp-exporter', 'Prometheus VPP exporter', '/service/monitoring#vpp-exporter'],
+
+  ['vpp settings', 'Settings', '/system/vpp/overview'],
+  ['vpp settings interface *', 'Network card $1', '/system/vpp/overview'],
+  ...[
+    ['bonding', 'Bond'],
+    ['bridge', 'Bridge'],
+    ['gre', 'GRE tunnel'],
+    ['ipip', 'IPIP tunnel'],
+    ['vxlan', 'VXLAN'],
+    ['loopback', 'Loopback interface'],
+    ['xconnect', 'Cross-connect'],
+  ].flatMap(([type, kind]): Row[] => [
+    [`interfaces vpp ${type} *`, `${kind} $1`, `/system/vpp/interfaces/${type}`],
+    ...(['bonding', 'loopback'].includes(type)
+      ? [[`interfaces vpp ${type} * vif *`, 'VLAN $1.$2', `/system/vpp/interfaces/${type}`] satisfies Row]
+      : []),
+  ]),
+  ['vpp nat nat44', 'NAT44 settings', '/system/vpp/nat44'],
+  ['vpp nat nat44 static rule *', 'NAT44 static rule $1', '/system/vpp/nat44'],
+  ['vpp nat nat44 exclude rule *', 'NAT44 exclusion $1', '/system/vpp/nat44'],
+  ['vpp nat cgnat', 'CGNAT settings', '/system/vpp/cgnat'],
+  ['vpp nat cgnat rule *', 'CGNAT rule $1', '/system/vpp/cgnat'],
+  ['vpp nat cgnat exclude rule *', 'CGNAT exclusion $1', '/system/vpp/cgnat'],
+  ...[
+    ['ip', 'IP'],
+    ['mac', 'MAC'],
+  ].flatMap(([type, label]): Row[] => [
+    [`vpp acl ${type} tag-name *`, `${label} ACL $1`, '/system/vpp/acls'],
+    [`vpp acl ${type} tag-name * rule *`, `${label} ACL $1 rule $2`, '/system/vpp/acls'],
+    [`vpp acl ${type} interface *`, `${label} ACLs of $1`, '/system/vpp/acls'],
+  ]),
+  ['vpp ipfix', 'IPFIX', '/system/vpp/traffic-export'],
+  ['vpp ipfix collector *', 'IPFIX collector $1', '/system/vpp/traffic-export'],
+  ['vpp sflow', 'sFlow', '/system/vpp/traffic-export'],
 
   ['container name *', 'Container $1', '/container/containers/$1'],
   ['container network *', 'Network $1', '/container/networks'],
@@ -228,6 +353,19 @@ const ROWS: Row[] = [
   ['system sysctl parameter *', 'Kernel parameter $1', '/system/more/options'],
   ['system console device *', 'Serial console $1', '/system/more/options'],
   ['system watchdog', 'Watchdog', '/system/more/options'],
+  ['system conntrack', 'Connection tracking', '/system/more/conntrack'],
+  ...FAMILIES.flatMap(([family, label]): Row[] => [
+    [`system conntrack timeout custom ${family} rule *`, `${label} timeout rule $1`, '/system/more/conntrack'],
+    [`system conntrack ignore ${family} rule *`, `${label} tracking exception $1`, '/system/more/conntrack'],
+  ]),
+  ['system flow-accounting', 'NetFlow', '/system/more/traffic-export'],
+  ['system flow-accounting netflow server *', 'NetFlow collector $1', '/system/more/traffic-export'],
+  ['system sflow', 'sFlow', '/system/more/traffic-export'],
+  ['system sflow server *', 'sFlow collector $1', '/system/more/traffic-export'],
+  ['system ip', 'IPv4 options', '/system/more/ip'],
+  ['system ip import-table *', 'Imported routing table $1', '/system/more/ip'],
+  ['system ipv6', 'IPv6 options', '/system/more/ip'],
+  ['system frr', 'Routing service (FRR)', '/system/more/ip'],
 ]
 
 /** The pages that the search can open for an entry. */

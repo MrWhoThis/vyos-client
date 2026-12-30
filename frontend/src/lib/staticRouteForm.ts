@@ -89,9 +89,10 @@ export const blankStaticRoute = (): StaticRouteValues => ({
   reject: blankDiscard(),
 })
 
-/** Without a `table`, the main one: that of the normal routes. */
-export const staticRoutePath = (family: RouteFamily, destination: string, table?: string) => [
-  ...(table ? tablePath(table) : ['protocols', 'static']),
+/** `base` is the path of `protocols`, of the router or of a VRF. Without a
+ * `table`, the main one: that of the normal routes. A VRF has no others. */
+export const staticRoutePath = (base: string[], family: RouteFamily, destination: string, table?: string) => [
+  ...(table ? tablePath(table) : [...base, 'static']),
   NODES[family],
   destination,
 ]
@@ -100,6 +101,14 @@ export const tablePath = (table: string, ...rest: string[]) => ['protocols', 'st
 
 export const DEFAULT_ROUTES: Record<RouteFamily, string> = { ipv4: '0.0.0.0/0', ipv6: '::/0' }
 export const isDefaultRoute = (destination: string) => destination.endsWith('/0')
+
+/** Whether the route leads somewhere, unless all its paths are down. */
+export const hasActivePath = (route: StaticRoute) =>
+  route.dhcpInterfaces.length > 0 || [...route.nextHops, ...route.interfaces].some((path) => !path.disabled)
+
+/** Whether the route drops the traffic if no path works. */
+export const hasActiveDiscard = (route: StaticRoute) =>
+  DISCARD_KINDS.some((kind) => route[kind].active && !route[kind].disabled)
 
 /** Each path of a route in short, such as "192.0.2.1 distance 10". */
 export function describePaths(route: StaticRoute): string[] {
@@ -162,18 +171,19 @@ function withoutUnused(path: RoutePath): RoutePath {
 }
 
 export function staticRouteToOps(
+  base: string[],
   family: RouteFamily,
   destination: string,
   before: StaticRouteValues | undefined,
   after: StaticRouteValues,
   table?: string,
 ): ConfigOp[] {
-  const base = staticRoutePath(family, destination, table)
+  const path = staticRoutePath(base, family, destination, table)
   const old = before ?? blankStaticRoute()
   const { via: _, ...blank } = blankRoutePath()
   const pathOps = (node: string, key: 'nextHops' | 'interfaces') =>
     entryOps({
-      path: [...base, node],
+      path: [...path, node],
       id: 'via',
       before: old[key],
       after: after[key].map(withoutUnused),
@@ -185,12 +195,12 @@ export function staticRouteToOps(
   return [
     ...pathOps('next-hop', 'nextHops'),
     ...pathOps('interface', 'interfaces'),
-    ...fieldOps<StaticRouteValues>(base, old, after, {
+    ...fieldOps<StaticRouteValues>(path, old, after, {
       description: ['description'],
       dhcpInterfaces: ['dhcp-interface'],
     }),
     ...DISCARD_KINDS.flatMap((kind) =>
-      fieldOps([...base, kind], old[kind], after[kind].active ? after[kind] : blankDiscard(), DISCARD_FIELDS, [[]]),
+      fieldOps([...path, kind], old[kind], after[kind].active ? after[kind] : blankDiscard(), DISCARD_FIELDS, [[]]),
     ),
   ]
 }

@@ -1,14 +1,15 @@
 import { menuItems } from '../components/menu'
-import { AREA_TABS, MORE_PAGES, SERVICE_PAGES } from '../pages/areaTabs'
+import { AREA_TABS, MORE_PAGES, SERVICE_PAGES, VPP_INTERFACE_PAGES } from '../pages/areaTabs'
 import type { SearchItem } from './search'
 
 /** Other words that people look for, where the page has a different name. */
 export const OTHER_WORDS: Record<string, string> = {
   '/interfaces/live': 'link speed traffic',
-  '/interfaces/neighbors': 'arp ndp devices mac',
+  '/interfaces/neighbors':
+    'arp ndp devices mac static fixed entries wake-on-lan wol neighbour proxy arp',
   '/interfaces/ethernet':
-    'vlan port wan dhcp client prefix delegation speed duplex flow control offload gro tso ring buffer interrupt coalescing network card nic ethtool mirror redirect proxy arp source validation',
-  '/interfaces/bonding': 'lag lacp link aggregation arp monitor evpn multihoming',
+    'vlan qinq 802.1ad port wan dhcp client prefix delegation speed duplex flow control offload gro tso ring buffer interrupt coalescing network card nic ethtool mirror redirect proxy arp source validation 802.1x eapol certificate',
+  '/interfaces/bonding': 'qinq lag lacp link aggregation arp monitor evpn multihoming 802.1x eapol',
   '/interfaces/bridge': 'switch vlan trunk access port tagged untagged native isolated stp spanning tree bpdu guard igmp snooping',
   '/interfaces/wireguard': 'vpn tunnel peer wg qr code',
   '/interfaces/openvpn': 'vpn tunnel server client site-to-site vtun ovpn provider totp mfa push route',
@@ -16,20 +17,55 @@ export const OTHER_WORDS: Record<string, string> = {
   '/interfaces/more/tunnels': 'gre gretap ipip sit 6in4 ip6gre erspan ipv6 tunnel broker hurricane electric',
   '/interfaces/more/vti': 'virtual tunnel interface ipsec route-based vpn',
   '/interfaces/more/loopback': 'lo router id',
+  '/interfaces/more/vxlan': 'evpn vni overlay data center hypervisor tunnel vtep',
+  '/interfaces/more/geneve': 'gnv vni overlay hypervisor tunnel nsx ovn',
+  '/interfaces/more/l2tpv3': 'l2tpeth pseudowire ethernet tunnel layer 2',
+  '/interfaces/more/macsec': '802.1ae encryption mka cak ckn cable',
+  '/interfaces/more/pseudo-ethernet': 'peth macvlan second mac address anycast gateway',
+  '/interfaces/more/virtual-ethernet': 'veth pair cable vrf netns network namespace',
+  '/interfaces/more/input': 'ifb redirect shaping incoming download qos',
+  '/interfaces/more/wireless':
+    'wifi wlan wireless access point ssid hotspot wpa wpa2 wpa3 wep radius channel band 802.11 country station client guest hostapd',
+  '/interfaces/more/wwan': 'wwan lte 5g 4g umts cellular modem sim apn internet access backup',
+  '/interfaces/more/sstpc': 'vpn windows sstp client dial-up',
   '/protocols/live': 'routing table',
   '/protocols/static': 'default route gateway routing tables',
-  '/firewall/rulesets': 'rules connection state rate limit log countries geoip asn',
+  '/protocols/ospf': 'area virtual link summary graceful restart stub nssa segment routing',
+  '/protocols/ospfv3': 'area ipv6 graceful restart stub nssa',
+  '/protocols/failover': 'second internet line backup wan gateway check ping dual multi-wan default route',
+  '/protocols/bgp/neighbors':
+    'peers sessions autonomous system asn provider ebgp ibgp route map prefix list filter md5 password bfd communities local as next hop',
+  '/protocols/bgp/peer-groups': 'templates neighbors',
+  '/protocols/bgp/networks':
+    'announce advertise redistribute aggregate address summary route leaking vrf import vpn route distinguisher target',
+  '/protocols/bgp/live-routes':
+    'advertised received accepted filtered rejected routes prefixes neighbor peer vrf as path soft reconfiguration',
+  '/protocols/bgp/settings':
+    'router id system as timers best path multipath ecmp med local preference distance dampening confederation graceful restart route reflector listen range dynamic neighbors bmp monitoring',
+  '/protocols/more/bfd': 'bidirectional detection fast failover neighbor lost bgp ospf static route timers',
+  '/protocols/more/igmp-proxy': 'iptv tv television multicast igmpproxy provider streaming entertain upstream downstream',
+  '/firewall/rulesets': 'rules connection state rate limit log countries geoip asn raw prerouting notrack untracked bridge firewall layer 2 mac vlan ethernet',
   '/firewall/groups': 'aliases block list url remote dynamic nested port knocking',
   '/firewall/global-options': 'state policy redirects reverse path rp_filter timeouts conntrack geoip country database maxmind resolver',
+  '/firewall/flowtables': 'offload fast path hardware acceleration fasttrack',
   '/nat/source': 'masquerade snat',
   '/nat/destination': 'port forwarding dnat load balancing redirect hairpin',
   '/nat/static': 'one-to-one 1:1',
   '/nat/nat66': 'ipv6 nptv6 npt prefix translation masquerade',
   '/nat/nat64': 'ipv6 only dns64 jool ipv4 translation',
+  '/nat/cgnat': 'carrier-grade nat provider customers shared address port block deterministic 100.64.0.0/10',
   '/nat/translations': 'conntrack sessions connections',
+  '/vpn/ipsec-crypto': 'psk pre-shared key ppk post-quantum proposal encryption phase 1 phase 2',
+  '/vpn/ipsec-remote-access': 'ikev2 road warrior phones clients',
+  '/vpn/ipsec-settings': 'dos flood protection cookies threads log level interfaces',
+  '/vpn/dmvpn': 'nhrp hub spoke mgre multipoint gre ipsec profile next hop',
+  '/vpn/openconnect': 'anyconnect ocserv',
+  '/policy/lists': 'acl access lists wildcard inverse mask as path communities extcommunity',
+  '/policy/route-maps': 'bgp ospf filter routes next hop community med prepend rpki evpn continue',
   '/policy/local-route': 'policy based routing pbr',
   '/policy/routes': 'policy based routing pbr vpn second line provider devices split tunnel table',
   '/qos/policies': 'traffic shaping bandwidth limit',
+  '/qos/interfaces': 'shaping incoming traffic',
   '/high-availability/vrrp': 'failover cluster',
   '/high-availability/virtual-servers': 'load balancer keepalived ipvs lvs',
   '/load-balancing/wan': 'multi-wan failover',
@@ -44,7 +80,17 @@ export const OTHER_WORDS: Record<string, string> = {
   '/service/dns-forwarding/settings': 'dns resolver name servers cache dns64',
   '/service/dns-forwarding/records': 'local dns names a aaaa cname mx txt srv ptr wildcard authoritative zone',
   '/service/https': 'api keys',
-  '/service/monitoring': 'prometheus zabbix exporter network events',
+  '/service/monitoring':
+    'prometheus zabbix exporter network events telegraf influxdb loki splunk azure data explorer blackbox probe grafana sla owamp twamp latency packet loss',
+  '/service/suricata': 'ids ips intrusion detection snort attacks alerts emerging threats',
+  '/service/config-sync': 'synchronization second router secondary cluster vrrp backup copy configuration',
+  '/service/webproxy/settings': 'squid http cache transparent intercept ldap login cache peer parent',
+  '/service/webproxy/url-filter':
+    'squidguard block websites domains categories blacklist parental control children adult content safe search',
+  '/service/stunnel': 'tls ssl encryption wrapper tunnel psk starttls socks',
+  '/service/pppoe-server': 'provider isp bras bng access concentrator customers subscribers dormitory radius accel-ppp',
+  '/service/ipoe-server':
+    'provider isp bras bng ip over ethernet customers subscribers dormitory mac address radius accel-ppp',
   '/system/general': 'host name dns servers time zone',
   '/system/hardware': 'temperature sensors fans disks',
   '/system/users': 'passwords ssh keys accounts one-time codes otp totp mfa two-factor 2fa',
@@ -59,6 +105,17 @@ export const OTHER_WORDS: Record<string, string> = {
   '/system/more/remote-login': 'aaa authentication central users',
   '/system/more/options':
     'sysctl kernel parameters proxy keyboard layout watchdog kdump performance tuned serial console lcd fips hugepages logrotate mitigations',
+  '/system/more/conntrack':
+    'conntrack sessions table size full limit helper alg ftp sip pptp timeouts flow accounting notrack log connections',
+  '/system/more/traffic-export': 'ipfix flow accounting collector who uses the bandwidth ntopng',
+  '/system/more/ip':
+    'frr ecmp multipath hashing load sharing arp neighbor table size dad forwarding mss probing path mtu route map import table snmp bmp irdp',
+  '/system/vpp/overview': 'dpdk userspace fast path hugepages network card nic kernel bypass acceleration',
+  '/system/vpp/nat44': 'masquerade port forwarding twice-nat hairpin',
+  '/system/vpp/cgnat': 'carrier-grade nat provider deterministic',
+  '/system/vpp/acls': 'access control list filter permit deny macip',
+  '/system/vpp/traffic-export': 'ipfix sflow flowprobe collector',
+  '/system/vpp/interfaces/xconnect': 'l2 patch',
   '/diagnostics/connections': 'conntrack sessions',
 }
 
@@ -70,18 +127,35 @@ const page = (area: string | undefined, name: string, to: string): SearchItem =>
   to,
 })
 
+/** Areas with tabs of their own below one of the menu. */
+const SUB_AREAS = [
+  { to: '/protocols/bgp', label: 'BGP', tabs: AREA_TABS.bgp },
+  {
+    to: '/system/vpp',
+    label: 'VPP dataplane',
+    tabs: [...AREA_TABS.vpp, ...VPP_INTERFACE_PAGES.map(({ to, title }) => ({ to, label: title }))],
+  },
+]
+
 const tabs = [
   ...Object.values(AREA_TABS).flat(),
   ...Object.values(MORE_PAGES)
     .flat()
     .map(({ to, title }) => ({ to, label: title })),
-]
+].filter((tab) => !SUB_AREAS.some((area) => tab.to.startsWith(area.to)))
 
 /** Every page of the menu and its tabs. */
 export const searchPages: SearchItem[] = menuItems.flatMap(({ to, label }) => {
   const own = tabs.filter((tab) => tab.to.startsWith(`${to}/`))
   // An area without tabs has a page at its own address.
-  if (own.length > 0) return own.map((tab) => page(label, tab.label, tab.to))
+  if (own.length > 0) {
+    return [
+      ...own.map((tab) => page(label, tab.label, tab.to)),
+      ...SUB_AREAS.filter((area) => area.to.startsWith(`${to}/`)).flatMap((area) =>
+        area.tabs.map((tab) => page(area.label, tab.label, tab.to)),
+      ),
+    ]
+  }
   if (to !== '/service') return [page(undefined, label, to)]
   return [
     page(undefined, label, to),
@@ -93,7 +167,7 @@ export const searchPages: SearchItem[] = menuItems.flatMap(({ to, label }) => {
   ]
 })
 
-const areas = [...SERVICE_PAGES.map(({ to, title }) => ({ to, label: title })), ...menuItems]
+const areas = [...SUB_AREAS, ...SERVICE_PAGES.map(({ to, title }) => ({ to, label: title })), ...menuItems]
 
 /** The name of the area that an address belongs to. */
 export const areaOf = (address: string) =>

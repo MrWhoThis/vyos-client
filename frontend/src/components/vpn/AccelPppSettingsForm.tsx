@@ -1,6 +1,7 @@
-import { Alert, Checkbox, Fieldset, Group, SimpleGrid, Stack } from '@mantine/core'
+import { Alert, Checkbox, Fieldset, Group, SimpleGrid, Stack, Text } from '@mantine/core'
 import { usePkiNames } from '../../hooks/usePkiNames'
-import { descriptionError, ipAddressError, numberError } from '../../lib/fieldChecks'
+import { useQueuedConfig } from '../../hooks/useQueuedConfig'
+import { descriptionError, hostAddressError, ipAddressError, numberError } from '../../lib/fieldChecks'
 import type { QueuedNode } from '../../lib/queuedRows'
 import {
   accelPppPath,
@@ -10,7 +11,9 @@ import {
   type AccelPppSettings,
   type L2tpIpsec,
 } from '../../lib/vpnAccelPppForm'
-import { fieldOf, missingError, type FormState } from '../../lib/formFields'
+import { cryptoGroupPath, parseEspGroups, parseIkeGroups } from '../../lib/vpnCryptoForm'
+import { ipsecPath, parseIpsec } from '../../lib/vpnIpsecForm'
+import { fieldOf, keptEntries, missingError, type FormState } from '../../lib/formFields'
 import { hostNameError } from '../../lib/vpnFields'
 import CheckField from '../CheckField'
 import ListField from '../ListField'
@@ -20,7 +23,8 @@ import SelectField from '../SelectField'
 import SettingsForm from '../SettingsForm'
 import SuggestField from '../SuggestField'
 import TextField from '../TextField'
-import { CertificateField } from './X509Fields'
+import OfferDelaysField from './OfferDelaysField'
+import X509Fields, { CertificateField } from './X509Fields'
 
 const NEGOTIATION = ['deny', 'allow', 'prefer', 'require']
 
@@ -31,11 +35,11 @@ interface AccelPppSettingsFormProps {
   /** The names of the pools that will exist after the commit. */
   pools: string[]
   ipv6Pools: string[]
-  ipsecIsOn: boolean
 }
 
 export default function AccelPppSettingsForm(props: AccelPppSettingsFormProps) {
-  const { kind, name, server, pools, ipv6Pools, ipsecIsOn } = props
+  const { kind, name, server, pools, ipv6Pools } = props
+  const isIpoe = kind === 'ipoe'
 
   return (
     <SettingsForm<AccelPppSettings>
@@ -51,13 +55,14 @@ export default function AccelPppSettingsForm(props: AccelPppSettingsFormProps) {
         return (
           <Stack gap="sm">
             <TextField label="Description" {...field('description')} error={descriptionError(values.description)} />
-            <AuthenticationFields {...form} />
-            {kind === 'l2tp' && <L2tpFields {...form} ipsecIsOn={ipsecIsOn} />}
+            <AuthenticationFields {...form} kind={kind} />
+            {kind === 'l2tp' && <L2tpFields {...form} />}
             {kind === 'sstp' && <SstpFields {...form} />}
+            {kind === 'pppoe' && <PppoeFields {...form} />}
             <Fieldset legend="Addresses">
               <SimpleGrid cols={{ base: 1, xs: 2 }} spacing="xs">
-                {kind !== 'sstp' && <OutsideAddressField {...form} />}
-                <GatewayField {...form} />
+                {(kind === 'l2tp' || kind === 'pptp') && <OutsideAddressField {...form} />}
+                {isIpoe ? <GatewaysField {...form} /> : <GatewayField {...form} />}
                 <SelectField
                   label="Default IPv4 pool"
                   options={pools}
@@ -71,7 +76,7 @@ export default function AccelPppSettingsForm(props: AccelPppSettingsFormProps) {
                   options={ipv6Pools}
                   empty="None"
                   {...field('defaultIpv6Pool')}
-                  hint="IPv6 also has to be allowed, in the PPP options."
+                  hint={isIpoe ? undefined : 'IPv6 also has to be allowed, in the PPP options.'}
                 />
                 <ListField
                   label="DNS servers"
@@ -80,17 +85,21 @@ export default function AccelPppSettingsForm(props: AccelPppSettingsFormProps) {
                   check={(server) => ipAddressError(server)}
                   error={dnsError(values.nameServers)}
                 />
-                <ListField
-                  label="WINS servers"
-                  placeholder="none"
-                  {...field('winsServers')}
-                  check={(server) => ipAddressError(server, 'IPv4')}
-                  error={values.winsServers.length > 2 && 'VyOS accepts at most two.'}
-                />
+                {!isIpoe && (
+                  <ListField
+                    label="WINS servers"
+                    placeholder="none"
+                    {...field('winsServers')}
+                    check={(server) => ipAddressError(server, 'IPv4')}
+                    error={values.winsServers.length > 2 && 'VyOS accepts at most two.'}
+                  />
+                )}
               </SimpleGrid>
             </Fieldset>
+            {isIpoe && <LeaseFields {...form} />}
             <LimitFields {...form} kind={kind} />
-            <PppFields {...form} />
+            <PppFields {...form} kind={kind} />
+            {!isIpoe && <Ipv6IdFields {...form} kind={kind} />}
             <ScriptFields {...form} />
           </Stack>
         )
@@ -136,18 +145,59 @@ export function GatewayField(form: FormProps) {
   )
 }
 
-export function NoAuthWarning({ authMode }: { authMode: string }) {
+/** For IPoE, whose clients also learn the size of their network from it. */
+function GatewaysField(form: FormProps) {
+  return (
+    <ListField
+      label="Gateway addresses"
+      placeholder="100.64.0.1/24"
+      {...fieldOf(form)('gatewayAddresses')}
+      check={gatewayError}
+      hint="The addresses of this router, one in the network of each pool. An interface with a network of its own doesn't need one."
+    />
+  )
+}
+
+const gatewayError = (address: string) =>
+  address.includes('/') && !address.includes(':')
+    ? hostAddressError(address)
+    : 'Enter an address with its prefix length, such as 100.64.0.1/24.'
+
+export function NoAuthWarning({ authMode, isIpoe }: { authMode: string; isIpoe?: boolean }) {
   if (authMode !== 'noauth') return null
   return (
     <Alert color="red" py="xs">
-      Everyone who reaches this router can connect, without a password.
+      {isIpoe
+        ? 'Every device that is plugged in gets an address and can use the connection.'
+        : 'Everyone who reaches this router can connect, without a password.'}
     </Alert>
   )
 }
 
-function AuthenticationFields(form: FormProps) {
+/** Accepts more than `noauth` does: users who have to send a password can. */
+export function AnyLoginField(form: FormProps) {
+  const { anyLogin } = form.values
+  return (
+    <>
+      <CheckField
+        label="Accept every user name and password"
+        {...fieldOf(form)('anyLogin')}
+        hint="For customers whose routers have to send a login. Older versions of VyOS don't have this option."
+      />
+      {anyLogin && (
+        <Alert color="red" py="xs">
+          Nobody is checked, and fixed addresses and speed limits of users don't count. If you switch this off again,
+          VyOS still accepts everyone until the server restarts.
+        </Alert>
+      )}
+    </>
+  )
+}
+
+function AuthenticationFields({ kind, ...form }: FormProps & { kind: AccelPppKind }) {
   const { values } = form
   const field = fieldOf(form)
+  const isIpoe = kind === 'ipoe'
 
   return (
     <Fieldset legend="Authentication">
@@ -157,20 +207,23 @@ function AuthenticationFields(form: FormProps) {
           options={['local', 'radius', 'noauth']}
           empty="Default (local)"
           {...field('authMode')}
-          hint="local checks the users above, and radius asks the RADIUS servers."
+          hint={`local checks the ${isIpoe ? 'devices' : 'users'} above, and radius asks the RADIUS servers.`}
         />
-        <NoAuthWarning authMode={values.authMode} />
-        <Checkbox.Group
-          label="Allowed protocols"
-          description="Without a choice, all four are allowed. mschap-v2 is the strongest, and pap sends the password as plain text."
-          {...field('protocols')}
-        >
-          <Group gap="md" mt="xs">
-            {['pap', 'chap', 'mschap', 'mschap-v2'].map((protocol) => (
-              <Checkbox key={protocol} value={protocol} label={protocol} />
-            ))}
-          </Group>
-        </Checkbox.Group>
+        <NoAuthWarning authMode={values.authMode} isIpoe={isIpoe} />
+        {kind === 'pppoe' && ['', 'local'].includes(values.authMode) && <AnyLoginField {...form} />}
+        {!isIpoe && (
+          <Checkbox.Group
+            label="Allowed protocols"
+            description="Without a choice, all four are allowed. mschap-v2 is the strongest, and pap sends the password as plain text."
+            {...field('protocols')}
+          >
+            <Group gap="md" mt="xs">
+              {['pap', 'chap', 'mschap', 'mschap-v2'].map((protocol) => (
+                <Checkbox key={protocol} value={protocol} label={protocol} />
+              ))}
+            </Group>
+          </Checkbox.Group>
+        )}
         <OptionalFieldset
           legend="RADIUS"
           empty={!values.radiusInterval && !values.radiusTimeout && !values.radiusNasIdentifier}
@@ -199,18 +252,197 @@ function AuthenticationFields(form: FormProps) {
             />
           </SimpleGrid>
         </OptionalFieldset>
+        <RadiusFields {...form} kind={kind} />
+        <RadiusLimitFields {...form} />
+        <RadiusChangeFields {...form} kind={kind} />
       </Stack>
     </Fieldset>
   )
 }
 
-function L2tpFields({ ipsecIsOn, ...form }: FormProps & { ipsecIsOn: boolean }) {
+function RadiusFields({ kind, ...form }: FormProps & { kind: AccelPppKind }) {
+  const { values } = form
+  const field = fieldOf(form)
+  const { radiusTries, radiusReportTimeout, radiusReportJitter, radiusSourceAddress, radiusNasAddress } = values
+  const { radiusPortId, radiusSigns, radiusNeedsSignature } = values
+  const texts = [radiusTries, radiusReportTimeout, radiusReportJitter, radiusSourceAddress, radiusNasAddress, values.calledId]
+
+  return (
+    <OptionalFieldset
+      legend="RADIUS: other options"
+      empty={texts.every((text) => text === '') && !radiusPortId && !radiusSigns && !radiusNeedsSignature}
+    >
+      <Stack gap="xs">
+        <SimpleGrid cols={{ base: 1, xs: 3 }} spacing="xs">
+          <TextField
+            label="Tries"
+            inputMode="numeric"
+            placeholder="3"
+            {...field('radiusTries')}
+            error={numberError(radiusTries, 1, 20)}
+            hint="How often a server is asked before it counts as failed."
+          />
+          <TextField
+            label="End without reports (seconds)"
+            inputMode="numeric"
+            placeholder="3"
+            {...field('radiusReportTimeout')}
+            error={numberError(radiusReportTimeout, 0, 60)}
+            hint="A session ends if no server takes its reports for this long. 0 keeps it."
+          />
+          <TextField
+            label="Spread reports (seconds)"
+            inputMode="numeric"
+            placeholder="none"
+            {...field('radiusReportJitter')}
+            error={numberError(radiusReportJitter, 1, 60)}
+            hint="Moves each report by a random time up to this, so that they don't all come at once."
+          />
+          <TextField
+            label="Send from address"
+            placeholder="automatic"
+            {...field('radiusSourceAddress')}
+            error={ipAddressError(radiusSourceAddress, 'IPv4')}
+            hint="The address of this router that the RADIUS server knows."
+          />
+          <TextField
+            label="NAS address"
+            placeholder="none"
+            {...field('radiusNasAddress')}
+            error={ipAddressError(radiusNasAddress, 'IPv4')}
+            hint="The address that this router tells the RADIUS server as its own."
+          />
+          {kind === 'pppoe' && (
+            <SelectField
+              label="Called station"
+              options={['ifname', 'ifname:mac']}
+              labels={{ ifname: 'Interface', 'ifname:mac': 'Interface and MAC address' }}
+              empty="Default"
+              {...field('calledId')}
+              hint="How the RADIUS server is told where a client connects (Called-Station-Id)."
+            />
+          )}
+        </SimpleGrid>
+        <CheckField
+          label="Sign the requests"
+          {...field('radiusSigns')}
+          hint="Protects against forged answers (Message-Authenticator). Older versions of VyOS don't have this option."
+        />
+        <CheckField
+          label="Only accept signed answers"
+          {...field('radiusNeedsSignature')}
+          hint="Sign the requests too, or the server may leave the signature out, and nobody can connect. Older versions of VyOS don't have this option."
+        />
+        <CheckField
+          label="Tell the server the interface of a client"
+          {...field('radiusPortId')}
+          hint="Sends its name with the sign-in (NAS-Port-Id)."
+        />
+      </Stack>
+    </OptionalFieldset>
+  )
+}
+
+function RadiusLimitFields(form: FormProps) {
+  const { values } = form
+  const field = fieldOf(form)
+  const { radiusLimits, radiusLimitAttribute, radiusLimitVendor, radiusLimitFactor } = values
+  const factor = radiusLimitFactor.trim()
+
+  return (
+    <OptionalFieldset
+      legend="RADIUS: speed limits"
+      empty={!radiusLimits && !radiusLimitAttribute && !radiusLimitVendor && !radiusLimitFactor}
+    >
+      <Stack gap="xs">
+        <CheckField label="Take the speed limit of each user from RADIUS" {...field('radiusLimits')} />
+        <SimpleGrid cols={{ base: 1, xs: 3 }} spacing="xs">
+          <TextField
+            label="Attribute"
+            placeholder="Filter-Id"
+            {...field('radiusLimitAttribute')}
+            hint="The part of the answer that has the limit."
+          />
+          <TextField
+            label="Vendor"
+            placeholder="none"
+            {...field('radiusLimitVendor')}
+            hint="If the attribute belongs to one, such as Cisco."
+          />
+          <TextField
+            label="Factor"
+            inputMode="decimal"
+            placeholder="1"
+            {...field('radiusLimitFactor')}
+            error={
+              factor !== '' &&
+              !(/^\d+(\.\d+)?$/.test(factor) && Number(factor) >= 0.001 && Number(factor) <= 1000) &&
+              'Enter a number from 0.001 to 1000.'
+            }
+            hint="Limits are multiplied by it, such as 0.001 for a server that counts in bit/s."
+          />
+        </SimpleGrid>
+      </Stack>
+    </OptionalFieldset>
+  )
+}
+
+function RadiusChangeFields({ kind, ...form }: FormProps & { kind: AccelPppKind }) {
+  const { values } = form
+  const field = fieldOf(form)
+  const { changeAddress, changePort, changeKey, isSet } = values
+  const hasKey = changeKey === undefined ? isSet.changeKey : !!changeKey?.trim()
+
+  return (
+    <OptionalFieldset
+      legend="RADIUS: changes during a session"
+      empty={!changeAddress && !changePort && !changeKey && !isSet.changeKey}
+    >
+      <SimpleGrid cols={{ base: 1, xs: 3 }} spacing="xs">
+        <TextField
+          label="Listen on address"
+          placeholder="none"
+          {...field('changeAddress')}
+          error={ipAddressError(changeAddress, 'IPv4')}
+          hint="An address of this router. The RADIUS server can then change or end sessions (CoA). Let only that server reach it."
+        />
+        <TextField
+          label="Port"
+          inputMode="numeric"
+          placeholder="1700"
+          {...field('changePort')}
+          error={numberError(changePort, 1, 65535)}
+        />
+        <SecretField
+          label="Key for changes"
+          placeholder="none"
+          {...field('changeKey')}
+          isSet={isSet.changeKey}
+          path={accelPppPath(kind, 'authentication', 'radius', 'dynamic-author', 'key')}
+          error={changeAddress.trim() !== '' && !hasKey && 'Enter the key that the RADIUS server uses for it.'}
+        />
+      </SimpleGrid>
+    </OptionalFieldset>
+  )
+}
+
+/** Whether IPsec itself will be on after the commit, and its groups then. */
+function useIpsecChoices() {
+  const { rows, node } = useQueuedConfig('vpn')
+  return {
+    ipsecIsOn: node(parseIpsec, ipsecPath()).enabled,
+    ikeGroups: keptEntries(rows(parseIkeGroups, (group) => cryptoGroupPath('ike-group', group.name))),
+    espGroups: keptEntries(rows(parseEspGroups, (group) => cryptoGroupPath('esp-group', group.name))),
+  }
+}
+
+function L2tpFields(form: FormProps) {
   const { values, submitted } = form
   const field = fieldOf(form)
 
   return (
     <>
-      <L2tpIpsecFields {...field('ipsec')} submitted={submitted} ipsecIsOn={ipsecIsOn} />
+      <L2tpIpsecFields {...field('ipsec')} submitted={submitted} />
       <OptionalFieldset
         legend="L2TP server name"
         empty={!values.lnsHostName && !values.lnsSecret && !values.isSet.lnsSecret}
@@ -241,12 +473,13 @@ interface L2tpIpsecFieldsProps {
   value: L2tpIpsec
   onChange: (value: L2tpIpsec) => void
   submitted: boolean
-  /** Whether IPsec itself will be on after the commit. */
-  ipsecIsOn: boolean
 }
 
-export function L2tpIpsecFields({ value, onChange, submitted, ipsecIsOn }: L2tpIpsecFieldsProps) {
-  const { mode, secret, isSet } = value
+export function L2tpIpsecFields(props: L2tpIpsecFieldsProps) {
+  const { value, onChange, submitted } = props
+  const { ipsecIsOn, ikeGroups, espGroups } = useIpsecChoices()
+  const { mode, secret, isSet, ikeGroup, espGroup } = value
+  const path = accelPppPath('l2tp', 'ipsec-settings', 'authentication')
 
   return (
     <Fieldset legend="IPsec">
@@ -270,10 +503,14 @@ export function L2tpIpsecFields({ value, onChange, submitted, ipsecIsOn }: L2tpI
           </Alert>
         )}
         {mode === 'x509' && (
-          <Alert color="yellow" py="xs">
-            Set the certificate in the Config Tree, under vpn l2tp remote-access ipsec-settings authentication x509.
-            VyOS rejects the commit without it.
-          </Alert>
+          <X509Fields
+            value={value.x509}
+            onChange={(x509) => onChange({ ...value, x509 })}
+            path={[...path, 'x509']}
+            submitted={submitted}
+            caRequired
+            caHint="The CA of this certificate, and those that signed the certificates of the clients. Every client needs one. Add them under PKI."
+          />
         )}
         {mode === 'pre-shared-secret' && (
           <SecretField
@@ -282,13 +519,31 @@ export function L2tpIpsecFields({ value, onChange, submitted, ipsecIsOn }: L2tpI
             value={secret}
             onChange={(secret) => onChange({ ...value, secret })}
             isSet={isSet.secret}
-            path={accelPppPath('l2tp', 'ipsec-settings', 'authentication', 'pre-shared-secret')}
+            path={[...path, 'pre-shared-secret']}
             error={submitted && !isSet.secret && !secret?.trim() && 'Enter the secret.'}
             hint="All clients need it, in addition to their password."
           />
         )}
         {mode && (
           <SimpleGrid cols={{ base: 1, xs: 2 }} spacing="xs">
+            <SelectField
+              label="IKE group"
+              options={ikeGroups.map((group) => group.name)}
+              empty="Built-in"
+              value={ikeGroup}
+              onChange={(ikeGroup) => onChange({ ...value, ikeGroup })}
+              error={missingError(ikeGroup, ikeGroups.map((group) => group.name), 'IKE group')}
+              hint="The built-in proposals are old and weak, but every client knows them. Add groups under IPsec Crypto Groups."
+            />
+            <SelectField
+              label="ESP group"
+              options={espGroups.map((group) => group.name)}
+              empty="Built-in"
+              value={espGroup}
+              onChange={(espGroup) => onChange({ ...value, espGroup })}
+              error={missingError(espGroup, espGroups.map((group) => group.name), 'ESP group')}
+              hint="How the traffic is encrypted, by default with the same weak choice as for IKE."
+            />
             <TextField
               label="IKE lifetime (seconds)"
               inputMode="numeric"
@@ -296,6 +551,7 @@ export function L2tpIpsecFields({ value, onChange, submitted, ipsecIsOn }: L2tpI
               value={value.ikeLifetime}
               onChange={(ikeLifetime) => onChange({ ...value, ikeLifetime })}
               error={numberError(value.ikeLifetime, 30, 86400)}
+              hint="Only without a group, which has its own."
             />
             <TextField
               label="ESP lifetime (seconds)"
@@ -304,6 +560,7 @@ export function L2tpIpsecFields({ value, onChange, submitted, ipsecIsOn }: L2tpI
               value={value.espLifetime}
               onChange={(espLifetime) => onChange({ ...value, espLifetime })}
               error={numberError(value.espLifetime, 30, 86400)}
+              hint="Only without a group, which has its own."
             />
           </SimpleGrid>
         )}
@@ -363,6 +620,110 @@ function SstpFields(form: FormProps) {
   )
 }
 
+function PppoeFields(form: FormProps) {
+  const { values } = form
+  const field = fieldOf(form)
+
+  return (
+    <Fieldset legend="How clients find the server">
+      <Stack gap="xs">
+        <SimpleGrid cols={{ base: 1, xs: 2 }} spacing="xs">
+          <TextField
+            label="Name of this server"
+            placeholder="vyos-ac"
+            {...field('concentrator')}
+            error={
+              values.concentrator.trim() !== '' &&
+              !/^[-\w]{1,100}$/.test(values.concentrator.trim()) &&
+              'Use only letters, digits, - and _.'
+            }
+            hint="Clients can ask for a server with a certain name (access concentrator)."
+          />
+          <SelectField
+            label="Same user twice"
+            options={['replace', 'deny', 'disable']}
+            labels={{ replace: 'End the first session', deny: 'Refuse the second one', disable: 'Allow both' }}
+            empty="Default (end the first session)"
+            {...field('sameUser')}
+          />
+          <ListField
+            label="Service names"
+            placeholder="any"
+            {...field('serviceNames')}
+            check={(name) => (/^[a-zA-Z0-9-]{1,100}$/.test(name) ? undefined : 'Use only letters, digits and -.')}
+            hint="With any, clients have to ask for one of them."
+          />
+        </SimpleGrid>
+        <CheckField
+          label="Also accept clients that ask for no service name"
+          {...field('blankService')}
+          hint="Only matters with service names."
+        />
+        <CheckField
+          label="Also accept clients that ask for another service name"
+          {...field('anyService')}
+          hint="Only matters with service names."
+        />
+        <OfferDelaysField value={values.offerDelays} onChange={field('offerDelays').onChange} submitted={form.submitted} />
+      </Stack>
+    </Fieldset>
+  )
+}
+
+function LeaseFields(form: FormProps) {
+  const { values } = form
+  const field = fieldOf(form)
+  const keys = ['leaseTime', 'maxLeaseTime', 'renewTime', 'rebindTime', 'idleTimeout'] as const
+  const time = (label: string, key: (typeof keys)[number], usual: string, hint: string) => (
+    <TextField
+      label={label}
+      inputMode="numeric"
+      placeholder={usual}
+      {...field(key)}
+      error={key === 'idleTimeout' ? numberError(values[key], 0, 86400) : numberError(values[key], 1, 2147483647)}
+      hint={hint}
+    />
+  )
+
+  return (
+    <OptionalFieldset legend="Leases and user names" empty={keys.every((key) => !values[key]) && !values.luaFile}>
+      <Stack gap="xs">
+        <SimpleGrid cols={{ base: 1, xs: 3 }} spacing="xs">
+          {time('Lease (seconds)', 'leaseTime', '600', 'How long a device can use its address without asking again.')}
+          {time('Renew after (seconds)', 'renewTime', 'half the lease', 'When a device asks to keep its address.')}
+          {time(
+            'Ask others after (seconds)',
+            'rebindTime',
+            '7/8 of the lease',
+            'When a device asks every server, because this one did not answer. If it is not between the renewal and the lease, the server changes the times.',
+          )}
+          {time(
+            'End session after (seconds)',
+            'maxLeaseTime',
+            'lease and a tenth',
+            'When the router forgets a device that did not renew its lease.',
+          )}
+          {time('End idle session (seconds)', 'idleTimeout', 'never', 'For devices that send nothing for this long.')}
+          <TextField
+            label="Lua file"
+            placeholder="none"
+            {...field('luaFile')}
+            error={
+              values.luaFile.trim() !== '' &&
+              !/^\/config\/scripts\/[^\s'"]+$/.test(values.luaFile.trim()) &&
+              'Enter a file such as /config/scripts/names.lua.'
+            }
+            hint="A script on the router whose functions make a user name for RADIUS. Each interface names its function."
+          />
+        </SimpleGrid>
+        <Text size="xs" c="dimmed">
+          VyOS 2025.11 only has the Lua file.
+        </Text>
+      </Stack>
+    </OptionalFieldset>
+  )
+}
+
 function LimitFields({ kind, ...form }: FormProps & { kind: AccelPppKind }) {
   const { values } = form
   const field = fieldOf(form)
@@ -374,19 +735,24 @@ function LimitFields({ kind, ...form }: FormProps & { kind: AccelPppKind }) {
     <Fieldset legend="Limits">
       <SimpleGrid cols={{ base: 1, xs: 3 }} spacing="xs">
         <TextField
-          label="Sessions at once"
+          // VyOS calls this the number of sessions, but accel-ppp only limits how
+          // many are starting.
+          label="Sign-ins at once"
+          hint="How many clients can be signing in at the same moment. It does not limit how many are connected."
           inputMode="numeric"
           placeholder="no limit"
           {...field('maxSessions')}
           error={numberError(values.maxSessions, 0, 65535)}
         />
-        <TextField
-          label="MTU"
-          inputMode="numeric"
-          placeholder={kind === 'sstp' ? '1500' : '1436'}
-          {...field('mtu')}
-          error={numberError(values.mtu, minMtu, maxMtu)}
-        />
+        {kind !== 'ipoe' && (
+          <TextField
+            label="MTU"
+            inputMode="numeric"
+            placeholder={{ l2tp: '1436', pptp: '1436', sstp: '1500', pppoe: '1492' }[kind]}
+            {...field('mtu')}
+            error={numberError(values.mtu, minMtu, maxMtu)}
+          />
+        )}
         <SuggestField
           label="Threads"
           placeholder="all"
@@ -419,9 +785,10 @@ function LimitFields({ kind, ...form }: FormProps & { kind: AccelPppKind }) {
   )
 }
 
-function PppFields(form: FormProps) {
+function PppFields({ kind, ...form }: FormProps & { kind: AccelPppKind }) {
   const { values } = form
   const field = fieldOf(form)
+  const isIpoe = kind === 'ipoe'
   const texts = [
     values.minMtu,
     values.mru,
@@ -433,46 +800,17 @@ function PppFields(form: FormProps) {
     values.ipv6,
     values.fwmark,
     values.logLevel,
+    values.interfaceCache,
   ]
-  const positiveError = (value: string) => numberError(value, 0, Number.MAX_SAFE_INTEGER) && 'Enter a number.'
 
   return (
     <OptionalFieldset
-      legend="PPP and other options"
+      legend={isIpoe ? 'Other options' : 'PPP and other options'}
       empty={texts.every((text) => text === '') && !values.noCcp && !values.snmp}
     >
       <Stack gap="xs">
         <SimpleGrid cols={{ base: 1, xs: 3 }} spacing="xs">
-          <SelectField
-            label="MPPE encryption"
-            options={['require', 'prefer', 'deny']}
-            empty="Default (prefer)"
-            {...field('mppe')}
-            hint="The encryption of PPP itself. It is weak, so it doesn't replace IPsec or TLS."
-          />
-          <SelectField
-            label="IPv4"
-            options={NEGOTIATION}
-            empty="Default"
-            {...field('ipv4')}
-            hint="allow leaves it to the client, prefer asks for it, and require ends the session without it."
-          />
-          <SelectField label="IPv6" options={NEGOTIATION} empty="Default (deny)" {...field('ipv6')} />
-          <TextField
-            label="Minimum MTU"
-            inputMode="numeric"
-            placeholder="none"
-            {...field('minMtu')}
-            error={numberError(values.minMtu, 68, 65535)}
-          />
-          <TextField
-            label="MRU"
-            inputMode="numeric"
-            placeholder="automatic"
-            {...field('mru')}
-            error={numberError(values.mru, 68, 65535)}
-            hint="The biggest packet that this router accepts from a client."
-          />
+          {!isIpoe && <PppNegotiationFields {...form} kind={kind} />}
           <TextField
             label="Shaper firewall mark"
             inputMode="numeric"
@@ -481,29 +819,7 @@ function PppFields(form: FormProps) {
             error={numberError(values.fwmark, 1, 2147483647)}
             hint="Traffic with this mark doesn't count for the speed limits of the users."
           />
-          <TextField
-            label="Echo interval (seconds)"
-            inputMode="numeric"
-            placeholder="30"
-            {...field('echoInterval')}
-            error={positiveError(values.echoInterval)}
-            hint="How often the router checks whether a client is still there."
-          />
-          <TextField
-            label="Echo failures"
-            inputMode="numeric"
-            placeholder="3"
-            {...field('echoFailure')}
-            error={positiveError(values.echoFailure)}
-            hint="How many missing answers end the session."
-          />
-          <TextField
-            label="Echo timeout (seconds)"
-            inputMode="numeric"
-            placeholder="0"
-            {...field('echoTimeout')}
-            error={positiveError(values.echoTimeout)}
-          />
+          {!isIpoe && <PppEchoFields {...form} />}
           <SelectField
             label="Log level"
             options={['0', '1', '2', '3', '4', '5']}
@@ -511,13 +827,153 @@ function PppFields(form: FormProps) {
             {...field('logLevel')}
             hint="0 logs nothing, 5 everything."
           />
+          {!isIpoe && (
+            <TextField
+              label="Interfaces kept ready"
+              inputMode="numeric"
+              placeholder="none"
+              {...field('interfaceCache')}
+              error={numberError(values.interfaceCache, 1, 256000)}
+              hint="Reuses the interfaces of ended sessions, which helps if many clients come and go."
+            />
+          )}
         </SimpleGrid>
-        <CheckField
-          label="No PPP compression (CCP)"
-          {...field('noCcp')}
-          hint="Some clients have problems with it."
-        />
+        {!isIpoe && (
+          <CheckField
+            label="No PPP compression (CCP)"
+            {...field('noCcp')}
+            hint="Some clients have problems with it."
+          />
+        )}
         <CheckField label="SNMP master agent" {...field('snmp')} hint="The server answers SNMP requests itself." />
+      </Stack>
+    </OptionalFieldset>
+  )
+}
+
+function PppNegotiationFields({ kind, ...form }: FormProps & { kind: AccelPppKind }) {
+  const { values } = form
+  const field = fieldOf(form)
+
+  return (
+    <>
+      <SelectField
+        label="MPPE encryption"
+        options={['require', 'prefer', 'deny']}
+        empty="Default (prefer)"
+        {...field('mppe')}
+        hint="The encryption of PPP itself. It is weak, so it doesn't replace IPsec or TLS."
+      />
+      <SelectField
+        label="IPv4"
+        options={NEGOTIATION}
+        empty="Default"
+        {...field('ipv4')}
+        hint="allow leaves it to the client, prefer asks for it, and require ends the session without it."
+      />
+      <SelectField label="IPv6" options={NEGOTIATION} empty="Default (deny)" {...field('ipv6')} />
+      <TextField
+        label="Minimum MTU"
+        inputMode="numeric"
+        placeholder={kind === 'pppoe' ? '1280' : 'none'}
+        {...field('minMtu')}
+        error={numberError(values.minMtu, 68, 65535)}
+      />
+      <TextField
+        label="MRU"
+        inputMode="numeric"
+        placeholder="automatic"
+        {...field('mru')}
+        error={numberError(values.mru, 68, 65535)}
+        hint="The biggest packet that this router accepts from a client."
+      />
+    </>
+  )
+}
+
+function PppEchoFields(form: FormProps) {
+  const { values } = form
+  const field = fieldOf(form)
+  const positiveError = (value: string) => numberError(value, 0, Number.MAX_SAFE_INTEGER) && 'Enter a number.'
+
+  return (
+    <>
+      <TextField
+        label="Echo interval (seconds)"
+        inputMode="numeric"
+        placeholder="30"
+        {...field('echoInterval')}
+        error={positiveError(values.echoInterval)}
+        hint="How often the router checks whether a client is still there."
+      />
+      <TextField
+        label="Echo failures"
+        inputMode="numeric"
+        placeholder="3"
+        {...field('echoFailure')}
+        error={positiveError(values.echoFailure)}
+        hint="How many missing answers end the session."
+      />
+      <TextField
+        label="Echo timeout (seconds)"
+        inputMode="numeric"
+        placeholder="0"
+        {...field('echoTimeout')}
+        error={positiveError(values.echoTimeout)}
+      />
+    </>
+  )
+}
+
+const interfaceIdError = (input: string, words: string[]) =>
+  input.trim() !== '' &&
+  !words.includes(input.trim()) &&
+  // VyOS only accepts decimal digits here.
+  !/^\d+(:\d+){3}$/.test(input.trim()) &&
+  `Enter ${words.join(', ')} or four numbers like 0:0:0:1.`
+
+function Ipv6IdFields({ kind, ...form }: FormProps & { kind: AccelPppKind }) {
+  const { values } = form
+  const field = fieldOf(form)
+  const { ipv6Id, ipv6PeerId, ipv6PeerSecret, ipv6AcceptPeerId, isSet } = values
+  const secret = ipv6PeerSecret?.trim()
+
+  return (
+    <OptionalFieldset
+      legend="IPv6 interface IDs"
+      empty={!ipv6Id && !ipv6PeerId && !ipv6PeerSecret && !ipv6AcceptPeerId && !isSet.ipv6PeerSecret}
+    >
+      <Stack gap="xs">
+        <SimpleGrid cols={{ base: 1, xs: 3 }} spacing="xs">
+          <SuggestField
+            label="Of this router"
+            placeholder="automatic"
+            suggestions={['random']}
+            {...field('ipv6Id')}
+            error={interfaceIdError(ipv6Id, ['random'])}
+            hint="The second half of its IPv6 address."
+          />
+          <SuggestField
+            label="Of a client"
+            placeholder="automatic"
+            suggestions={['random', 'ipv4-addr', 'calling-sid']}
+            {...field('ipv6PeerId')}
+            error={interfaceIdError(ipv6PeerId, ['random', 'ipv4-addr', 'calling-sid'])}
+            hint="ipv4-addr takes it from the IPv4 address of the client, and calling-sid from where it calls."
+          />
+          <SecretField
+            label="Secret for calling-sid"
+            placeholder="none"
+            {...field('ipv6PeerSecret')}
+            isSet={isSet.ipv6PeerSecret}
+            path={accelPppPath(kind, 'ppp-options', 'ipv6-peer-interface-id-secret')}
+            error={
+              secret && !/^[!-~]{16,128}$/.test(secret) && 'Enter 16 to 128 letters, digits or signs without spaces.'
+            }
+            hint="Current versions of VyOS need it for calling-sid, so that nobody can guess the addresses. Older ones don't have this option."
+          />
+        </SimpleGrid>
+        <CheckField label="Let clients choose their own" {...field('ipv6AcceptPeerId')} />
       </Stack>
     </OptionalFieldset>
   )

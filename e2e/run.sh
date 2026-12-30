@@ -5,11 +5,12 @@
 # Playwright suite, then tear everything down. See e2e/README.md.
 #
 # Requires (all in flake.nix's dev shell / the e2e CI job): curl,
-# minisign, expect, qemu, go, node, make, openssl (used both for the
-# API key/password/session secret randomness below and, more heavily, by
-# tests/specs/pki.spec.ts's own self-signed test certificate
-# generation). Needs KVM (/dev/kvm) for a reasonable boot time -
-# GitHub-hosted Actions runners support it.
+# minisign, 7z, unsquashfs, python3 (the last three for
+# list-options.sh), expect, qemu, go, node, make, openssl (used both
+# for the API key/password/session secret randomness below and, more
+# heavily, by tests/specs/pki.spec.ts's own self-signed test
+# certificate generation). Needs KVM (/dev/kvm) for a reasonable boot
+# time - GitHub-hosted Actions runners support it.
 set -euo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -66,9 +67,19 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# A run that stops early must not leave the list of an earlier one.
+committed_log="$script_dir/tests/logs/committed-$VERSION_KEY.txt"
+rm -f "$committed_log"
+
 echo "--- downloading/verifying the pinned VyOS ISO ($VERSION_KEY) ---"
 "$script_dir/download-vyos-iso.sh" "$VERSION_KEY"
 iso_path="$script_dir/.cache/$VERSION_KEY/vyos.iso"
+
+echo "--- listing the options of this version ---"
+"$script_dir/list-options.sh" "$VERSION_KEY"
+export E2E_OPTIONS_FILE="$script_dir/.cache/$VERSION_KEY/options.json"
+export E2E_COMMITTED_FILE="$script_dir/.cache/$VERSION_KEY/committed.txt"
+: > "$E2E_COMMITTED_FILE"
 
 echo "--- booting + bootstrapping VyOS under QEMU (this takes a minute or two) ---"
 VYOS_E2E_ISO_PATH="$iso_path" \
@@ -155,6 +166,13 @@ else
 fi
 suite_status=0
 npx playwright test || suite_status=$?
+# The options that the app committed. Without `complete` as its last line, the
+# list can lack some.
+mkdir -p "$script_dir/tests/logs"
+LC_ALL=C sort -u "$E2E_COMMITTED_FILE" > "$committed_log"
+if [ "$suite_status" -eq 0 ]; then
+  echo complete >> "$committed_log"
+fi
 # A VM that died mid-run looks like a pile of unrelated test failures
 # (connection refused / login 503), so say so explicitly.
 if ! kill -0 "$(cat "$qemu_pid_file")" 2>/dev/null; then

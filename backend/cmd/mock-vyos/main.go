@@ -1163,29 +1163,43 @@ func seed(fake *testutil.FakeVyOS, apiKey string, elapsed func() time.Duration) 
 	seedFirewallRules(fake)
 	seedDNSRecords(fake)
 	seedPolicyRoutes(fake)
+	seedRoutePolicies(fake)
 	seedPageOptions(fake)
 	seedFirewallGroups(fake)
+	seedFirewallChains(fake)
 	seedIPv6NAT(fake)
 	seedNATOptions(fake)
 	seedShowOutputs(fake, elapsed)
 	seedTrafficStatus(fake)
 	seedVPNStatus(fake)
 	seedRuleHits(fake)
+	seedBGP(fake)
 	seedRoutingNeighbors(fake)
+	seedFailoverRoutes(fake)
+	seedOSPF(fake)
 	seedNeighbors(fake)
+	seedRareProtocols(fake)
 	seedConnections(fake, elapsed)
 	seedInterfaceDetails(fake, elapsed)
 	seedEthernetCards(fake)
 	seedWireGuard(fake, elapsed)
 	seedInternetAccess(fake)
 	seedTunnels(fake)
+	seedDMVPN(fake)
+	seedRareInterfaces(fake)
 	seedOpenVPN(fake, elapsed)
+	seedWireless(fake, elapsed)
 	seedDHCPv6Leases(fake, elapsed)
 	seedDHCPExtras(fake)
 	seedServiceStatus(fake)
 	seedHardware(fake, elapsed)
 	seedDiagnostics(fake)
 	seedSystemExtras(fake)
+	seedSystemNetwork(fake)
+	seedMonitoringServices(fake)
+	seedVPP(fake)
+	seedProxyServices(fake)
+	seedProviderServices(fake)
 	// A commit with Safe apply that fails: the router undoes it nevertheless.
 	fake.TimerSurvivesFailure = true
 	fake.Verify = map[string]func(any) string{"container": missingImage}
@@ -1226,7 +1240,12 @@ func seedShowOutputs(fake *testutil.FakeVyOS, elapsed func() time.Duration) {
 
 	setShowOutputJSON(fake, "ip route json", []map[string]any{
 		{
-			"prefix": "0.0.0.0/0", "protocol": "static", "selected": true, "distance": 1, "metric": 0,
+			"prefix": "0.0.0.0/0", "protocol": "kernel", "selected": true, "distance": 0, "metric": 1,
+			"uptime":   "3d02h15m",
+			"nexthops": []map[string]any{{"ip": "203.0.113.1", "interface_name": "eth0", "active": true}},
+		},
+		{
+			"prefix": "0.0.0.0/0", "protocol": "static", "selected": false, "distance": 1, "metric": 0,
 			"uptime":   "3d02h15m",
 			"nexthops": []map[string]any{{"ip": "203.0.113.1", "interface_name": "eth0", "active": true}},
 		},
@@ -1468,6 +1487,8 @@ func seedFiles(fake *testutil.FakeVyOS) {
 			"00000010  c1 5d 08 9e 34 af 72 e6  1b 80 d7 4c 25 f9 6a 03  |.]..4.r....L%.j.|\n")
 	directory("/var/log",
 		"drwxr-xr-x 2 root 4.0K Dec 27 00:00 nginx/",
+		"drwxr-xr-x 2 proxy 4.0K Dec 29 09:41 squid/",
+		"drwxr-xr-x 2 root 4.0K Dec 29 04:30 suricata/",
 		"-rw-r----- 1 root 1.2M Dec 27 16:02 messages",
 		"-rw-r----- 1 root 3.1M Dec 27 00:00 vyos-router.log")
 	directory("/var/log/nginx", "-rw-r----- 1 www-data 48K Dec 27 16:01 access.log")

@@ -1,23 +1,22 @@
-import { Alert, Badge, Button, SimpleGrid, Stack } from '@mantine/core'
+import { Alert, Badge, Button, Stack } from '@mantine/core'
 import { useState } from 'react'
 import { AreaAction } from '../../components/AreaLayout'
 import CheckField from '../../components/CheckField'
 import DataTable, { type Column } from '../../components/DataTable'
 import DeleteAction from '../../components/DeleteAction'
-import EntriesField from '../../components/EntriesField'
 import FormDrawer from '../../components/FormDrawer'
 import LoadState from '../../components/LoadState'
 import OptionalFieldset from '../../components/OptionalFieldset'
+import RouteMapsField from '../../components/RouteMapsField'
 import RowAction from '../../components/RowAction'
 import Section from '../../components/Section'
-import SelectField from '../../components/SelectField'
 import SettingsForm from '../../components/SettingsForm'
-import SuggestField from '../../components/SuggestField'
 import TextField from '../../components/TextField'
-import { usePolicyNames } from '../../hooks/usePolicyNames'
 import { useQueuedConfig } from '../../hooks/useQueuedConfig'
+import { useUsesWarning } from '../../hooks/useUsesWarning'
+import { child, hasOtherKeys, isRecord } from '../../lib/configTree'
 import { descriptionError, numberError } from '../../lib/fieldChecks'
-import { keptEntries, missingError } from '../../lib/formFields'
+import { keptEntries } from '../../lib/formFields'
 import { vrfPath } from '../../lib/interfaceParse'
 import type { Queued } from '../../lib/queuedRows'
 import { compareNumbers, compareStrings } from '../../lib/sortable'
@@ -28,9 +27,10 @@ import {
   VRF_PROTOCOLS,
   vrfServicesToOps,
   vrfToOps,
-  type VrfFamily,
+  type IpFamilyOptions,
   type VrfSettings,
 } from '../../lib/vrfForm'
+import { vrfUses } from '../../lib/vrfUses'
 import { isValidVyOSIdentifier } from '../../lib/vyosIdentifier'
 import { queueChanges } from '../../store/pendingChanges'
 
@@ -46,11 +46,17 @@ const columns: Column<VrfSettings>[] = [
 ]
 
 export default function VrfPage() {
-  const { rows, node, loaded, isError } = useQueuedConfig('vrf')
+  const { data, rows, node, loaded, isError } = useQueuedConfig('vrf')
+  const uses = useUsesWarning()
   const [form, setForm] = useState<{ vrf?: VrfSettings }>()
 
   const vrfs = rows(parseVrfSettings, (vrf) => vrfPath(vrf.name))
   const { committed, bindToAll } = node(parseVrfServices, ['vrf'])
+
+  function deleteWarning(name: string) {
+    const protocols = child(child(child(data?.data, 'name'), name), 'protocols')
+    return [uses.warning((config) => vrfUses(config, name)), protocolsWarning(name, protocols)].filter(Boolean).join(' ')
+  }
 
   const addButton = <Button onClick={() => setForm({})}>Add VRF</Button>
 
@@ -69,7 +75,14 @@ export default function VrfPage() {
             return (
               <>
                 {vrf.queued !== 'deleted' && <RowAction kind="edit" target={target} onClick={() => setForm({ vrf })} />}
-                <DeleteAction row={vrf} path={vrfPath(vrf.name)} target={target} />
+                <DeleteAction
+                  row={vrf}
+                  path={vrfPath(vrf.name)}
+                  target={target}
+                  warning={deleteWarning(vrf.name)}
+                  warnNew
+                  disabled={uses.loading}
+                />
               </>
             )
           }}
@@ -102,6 +115,17 @@ export default function VrfPage() {
       {form && <VrfForm vrf={form.vrf} vrfs={vrfs} onClose={() => setForm(undefined)} />}
     </>
   )
+}
+
+/** What is lost with a VRF, and what older versions of VyOS reject. They also
+ * do so if both are deleted in the same commit. */
+function protocolsWarning(name: string, protocols: unknown) {
+  if (!hasOtherKeys(protocols, ['failover'])) return
+  const { static: routes, failover: _, ...others } = protocols as Record<string, unknown>
+  const isLeftover = isRecord(routes) && Object.keys(routes).length === 0 && Object.keys(others).length === 0
+  return isLeftover
+    ? `It has no routes, but an empty “static” is left over from them. Older versions of VyOS can reject the commit then: delete “vrf name ${name} protocols static” in the Config Tree, commit, and then delete the VRF.`
+    : 'Its routes and routing protocols are deleted too. Older versions of VyOS can reject the commit then: delete those first, commit, and then delete the VRF.'
 }
 
 interface VrfFormProps {
@@ -219,13 +243,12 @@ function VrfForm({ vrf, vrfs, onClose }: VrfFormProps) {
 
 interface VrfFamilyFieldsProps {
   family: 'ipv4' | 'ipv6'
-  values: VrfFamily
-  onChange: (values: VrfFamily) => void
+  values: IpFamilyOptions
+  onChange: (values: IpFamilyOptions) => void
   submitted: boolean
 }
 
 function VrfFamilyFields({ family, values, onChange, submitted }: VrfFamilyFieldsProps) {
-  const routeMaps = usePolicyNames()('route-map')
   const label = family === 'ipv4' ? 'IPv4' : 'IPv6'
   const { noForwarding, noDefaultNextHop, protocols } = values
 
@@ -244,45 +267,14 @@ function VrfFamilyFields({ family, values, onChange, submitted }: VrfFamilyField
           onChange={(noDefaultNextHop) => onChange({ ...values, noDefaultNextHop })}
           hint="A route whose next hop only the default route leads to is then not used. For routing protocols such as BGP."
         />
-        <EntriesField
-          legend="Route maps"
+        <RouteMapsField
           entryName={`${label} route map`}
+          options={VRF_PROTOCOLS[family]}
           entries={protocols}
           onChange={(protocols) => onChange({ ...values, protocols })}
-          blank={() => ({ protocol: '', routeMap: '' })}
-        >
-          {(entry, change, isNew) => (
-            <SimpleGrid cols={{ base: 1, xs: 2 }} spacing="xs">
-              <SelectField
-                label="Routes from"
-                disabled={!isNew}
-                options={VRF_PROTOCOLS[family]}
-                labels={{ any: 'all sources' }}
-                empty="Choose a source"
-                value={entry.protocol}
-                onChange={(protocol) => change({ protocol })}
-                error={
-                  (submitted && !entry.protocol && 'Choose a source.') ||
-                  (entry.protocol &&
-                    protocols.filter(({ protocol }) => protocol === entry.protocol).length > 1 &&
-                    'Already in the list.')
-                }
-              />
-              <SuggestField
-                label="Route map"
-                required
-                suggestions={routeMaps}
-                value={entry.routeMap}
-                onChange={(routeMap) => change({ routeMap })}
-                error={
-                  (submitted && !entry.routeMap.trim() && 'Choose a route map.') ||
-                  missingError(entry.routeMap.trim(), routeMaps, 'route map')
-                }
-                hint="Decides which of these routes the VRF really uses, and can change them."
-              />
-            </SimpleGrid>
-          )}
-        </EntriesField>
+          submitted={submitted}
+          hint="Decides which of these routes the VRF really uses, and can change them."
+        />
       </Stack>
     </OptionalFieldset>
   )

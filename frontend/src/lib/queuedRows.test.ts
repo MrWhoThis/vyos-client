@@ -212,11 +212,11 @@ describe('queuedRows', () => {
       root: ['protocols'],
       tree: { bgp: { neighbor: { '2001:db8::1': { 'remote-as': '65001' } } } },
       changes: action(
-        set([...bgpPeerPath('neighbor', '192.0.2.1'), 'remote-as'], '65002'),
-        set([...bgpPeerPath('neighbor', '2001:db8::1'), 'remote-as'], '65003'),
+        set([...bgpPeerPath(['protocols'], 'neighbor', '192.0.2.1'), 'remote-as'], '65002'),
+        set([...bgpPeerPath(['protocols'], 'neighbor', '2001:db8::1'), 'remote-as'], '65003'),
       ),
       parse: (protocols) => parseBgpPeers(protocols, 'neighbor'),
-      path: (peer) => bgpPeerPath('neighbor', peer.name),
+      path: (peer) => bgpPeerPath(['protocols'], 'neighbor', peer.name),
     })
     expect(Object.fromEntries(rows.map((r) => [r.name, r.queued]))).toEqual({
       '192.0.2.1': 'new',
@@ -308,6 +308,16 @@ describe('taking changes back', () => {
   it('takes back what was queued together with the deletion', () => {
     const changes = [...action(del(RED), set(vrfPath('blue', 'table'), '200')), ...action(del(vrfPath('mgmt')))]
     expect(changesDeleting(changes, RED)).toEqual([changes[0].id, changes[1].id])
+  })
+
+  it('takes back only one of several rows whose parent was deleted with the last one', () => {
+    const [a, b] = [vrfPath('red'), vrfPath('mgmt')]
+    const changes = [...action(del(a)), ...action(del(b), del(['vrf', 'name']))]
+    expect(changesDeleting(changes, a)).toEqual([changes[0].id, changes[2].id])
+    expect(changesDeleting(changes, b)).toEqual([changes[1].id, changes[2].id])
+    // The Config Tree can also restore what is between the row and the parent.
+    const last = action(del(a), del(['vrf']))
+    expect(changesDeleting(last, ['vrf', 'name'])).toEqual(last.map((c) => c.id))
   })
 
   it('drops a new row without its parent or a similar name', () => {

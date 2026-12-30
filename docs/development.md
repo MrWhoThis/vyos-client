@@ -215,6 +215,16 @@ in `frontend/src/components/` and describe their props themselves.
   them. Pass a `warning` if removing it can lock the user out. A new service
   also needs a row in the
   [list of services](../frontend/src/pages/service/ServicesPage.tsx).
+- `VrfScope` gives a page of Protocols the choice "VRF"
+  ([example](../frontend/src/pages/routing/FailoverPage.tsx)). Wrap the page in it:
+  it passes the place of `protocols` in the configuration, such as
+  `['vrf', 'name', 'red', 'protocols']`, and the name of the VRF, which is empty for
+  the router itself. Read the configuration with `useQueuedConfig(base.join(' '))`,
+  so parsers get the same tree for both, and pass `base` to everything that makes
+  ops. The address keeps the choice as `?vrf=red`, also from tab to tab. Give the
+  entries of a VRF a row of their own in
+  [searchEntries.ts](../frontend/src/lib/searchEntries.ts), and name the VRF in the
+  summary of what is queued.
 - `StatusPanel` shows the live state of a service, with a refresh button,
   above its settings
   ([example](../frontend/src/pages/highavailability/VrrpPage.tsx)). Say in
@@ -376,6 +386,8 @@ in `frontend/src/components/` and describe their props themselves.
   in [helpers.ts](../e2e/tests/specs/helpers.ts) for tables, drawers and
   settings forms. Put several changes into one commit: the app allows 50
   commits in 5 minutes, and all specs share them.
+- Update the lists of covered and tested options, see
+  [Parity with VyOS versions](../e2e/README.md#parity-with-vyos-versions).
 - Look at the page with the demo router in light, dark and at phone width.
   Add example data in `backend/cmd/mock-vyos/main.go`.
 

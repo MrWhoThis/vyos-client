@@ -1,5 +1,12 @@
-import { asArray, isRecord } from './configTree'
+import { asArray, childEntries, isRecord } from './configTree'
 import { entryAt } from './searchEntries'
+
+/** How messages call the part of the configuration at `path`, such as
+ * "Firewall: Zone wan". */
+export function titleOf(path: string[]): string {
+  const entry = entryAt(path)
+  return entry ? `${entry.group}: ${entry.title}` : path.join(' ')
+}
 
 /** Everything in the configuration that names the interface `name`, such as
  * "Firewall: Zone wan". */
@@ -9,8 +16,7 @@ export function interfaceUses(config: unknown, name: string): string[] {
   const isName = (text: string) => text.replace(/^!/, '') === name
 
   function add(path: string[]) {
-    const entry = entryAt(path)
-    uses.add(entry ? `${entry.group}: ${entry.title}` : path.filter((key) => !isName(key)).join(' '))
+    uses.add(entryAt(path) ? titleOf(path) : path.filter((key) => !isName(key)).join(' '))
   }
 
   function walk(node: unknown, path: string[]) {
@@ -19,8 +25,11 @@ export function interfaceUses(config: unknown, name: string): string[] {
       return
     }
     for (const [key, value] of Object.entries(node)) {
-      const isOwn = path.length === 2 && path[0] === 'interfaces' && key === name
+      const isOwn = path.length === (path[1] === 'vpp' ? 3 : 2) && path[0] === 'interfaces' && key === name
       if (isOwn) continue
+      // VyOS keeps this node when the last fixed ARP entry in it is deleted.
+      const isLeftover = path.join(' ') === 'protocols static arp interface' && !childEntries(value, 'address').length
+      if (isLeftover) continue
       if (isName(key)) add([...path, key])
       else walk(value, [...path, key])
     }

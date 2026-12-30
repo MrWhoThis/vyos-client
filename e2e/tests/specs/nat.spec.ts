@@ -1,5 +1,6 @@
 import net from 'node:net'
-import { expect, test, type Locator, type Page } from '@playwright/test'
+import type { Locator, Page } from '@playwright/test'
+import { expect, test } from './fixtures'
 import {
   choiceField as choice,
   commitPendingChanges,
@@ -10,6 +11,7 @@ import {
   setConfig,
   tableRow,
   textField as text,
+  vyosVersion,
 } from './helpers'
 
 // Leave nothing behind on the shared VM (see resetConfig).
@@ -29,9 +31,9 @@ test('creates, changes and deletes NAT rules through real VyOS commits', async (
   await text(form, 'Description').fill('E2E source')
   await choice(form, 'Outbound interface').click()
   await page.getByRole('option', { name: 'eth0', exact: true }).click()
-  await form.getByRole('button', { name: 'Source' }).click()
+  await form.getByRole('button', { name: 'Source', exact: true }).click()
   await text(form.getByRole('group', { name: 'Source' }), 'Address').fill('!198.51.100.0/24')
-  await form.getByRole('button', { name: 'Destination' }).click()
+  await form.getByRole('button', { name: 'Destination', exact: true }).click()
   await text(form.getByRole('group', { name: 'Destination' }), 'Address').fill('203.0.113.1-203.0.113.9')
   await choice(form, 'Translation address').fill('masquerade')
   await queue(form)
@@ -45,7 +47,7 @@ test('creates, changes and deletes NAT rules through real VyOS commits', async (
   await queue(form)
   form = await openForm(page, 'source', 'Edit source NAT rule 20')
   await choice(form, 'Outbound interface').fill('')
-  await form.getByRole('button', { name: 'Source' }).click()
+  await form.getByRole('button', { name: 'Source', exact: true }).click()
   await text(form.getByRole('group', { name: 'Source' }), 'Address').fill('198.51.100.20')
   await choice(form, 'Translation address').fill('203.0.113.20')
   await form.getByRole('checkbox', { name: 'Disable this rule' }).uncheck()
@@ -55,7 +57,7 @@ test('creates, changes and deletes NAT rules through real VyOS commits', async (
   await text(form, 'Description').fill('E2E destination')
   await choice(form, 'Inbound interface').fill('eth*')
   await choice(form, 'Protocol').fill('tcp_udp')
-  await form.getByRole('button', { name: 'Destination' }).click()
+  await form.getByRole('button', { name: 'Destination', exact: true }).click()
   await text(form, 'Address').fill('198.51.100.10')
   await text(form, 'Port').fill('80,8000-8010')
   await text(form, 'Redirect to router port').fill('8080')
@@ -129,14 +131,14 @@ test('shows how often a destination rule was hit', async ({ page }) => {
   let form = await openForm(page, 'destination', 'Add rule')
   await text(form, 'Description').fill('E2E destination')
   await choice(form, 'Protocol').fill('tcp')
-  await form.getByRole('button', { name: 'Destination' }).click()
+  await form.getByRole('button', { name: 'Destination', exact: true }).click()
   await text(form, 'Port').fill('443')
   await form.getByRole('checkbox', { name: 'Exclude from NAT' }).check()
   await queue(form)
   // Without a rule that translates, VyOS counts nothing for an excluded one.
   form = await openDrawer(page, 'Add rule')
   await text(form, 'Description').fill('E2E other')
-  await form.getByRole('button', { name: 'Destination' }).click()
+  await form.getByRole('button', { name: 'Destination', exact: true }).click()
   await text(form.getByRole('group', { name: 'Destination' }), 'Address').fill('198.51.100.10')
   await choice(form, 'Translation address').fill('203.0.113.10')
   await queue(form)
@@ -158,26 +160,27 @@ test('lists the active translations, with their traffic if it is counted', async
   let form = await openForm(page, 'destination', 'Add rule')
   await choice(form, 'Inbound interface').fill('eth0')
   await choice(form, 'Protocol').fill('tcp')
-  await form.getByRole('button', { name: 'Source' }).click()
-  await text(form.getByRole('group', { name: 'Source' }), 'Port').fill('20100-20103')
+  await form.getByRole('button', { name: 'Source', exact: true }).click()
+  await text(form.getByRole('group', { name: 'Source' }), 'Port').fill('20100-20105')
   await choice(form, 'Translation address').fill('198.51.100.10')
   await queue(form)
   form = await openForm(page, 'source', 'Add rule')
   await choice(form, 'Outbound interface').fill('eth0')
-  await form.getByRole('button', { name: 'Destination' }).click()
+  await form.getByRole('button', { name: 'Destination', exact: true }).click()
   await text(form.getByRole('group', { name: 'Destination' }), 'Address').fill('198.51.100.10')
   await choice(form, 'Translation address').fill('203.0.113.10')
   await queue(form)
   await commitPendingChanges(page)
 
-  // Not the same ports for a retry: the router can still know the last ones.
+  // Not the same ports for a retry: the router can still know the last ones. The
+  // rule has two ports for each of the three tries.
   const port = 20100 + 2 * test.info().retry
   await page.goto('/nat/translations')
   await text(page, 'Address').fill('203.0.113.10')
   const listsTraffic = await loadTranslations(page)
   await withConnection(port, async () => {
     await expectTranslation(page, port, String.raw`tcp\s*SYN_SENT2?\s*(\d+m )?\d+[ms]`)
-    await expect(page.getByText(/set "system conntrack flow-accounting"/)).toBeVisible({ visible: listsTraffic })
+    await expect(page.getByText(/doesn't count the traffic/)).toBeVisible({ visible: listsTraffic })
   })
   if (!listsTraffic) return
 
@@ -196,7 +199,7 @@ test('lists the active translations, with their traffic if it is counted', async
  * Older versions, such as 2025.11, don't. There is always a connection to see
  * it from: the one that asks. */
 async function loadTranslations(page: Page): Promise<boolean> {
-  const { version } = await (await page.request.get('/api/system/info')).json()
+  const version = await vyosVersion(page)
   const answer = page.waitForResponse('**/api/nat/translations')
   await page.getByRole('button', { name: 'Show translations' }).click()
   const { listsTraffic } = await (await answer).json()

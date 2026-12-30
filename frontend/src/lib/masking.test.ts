@@ -44,6 +44,28 @@ it('masks leaves that are only secret below certain nodes', () => {
   expect(isMasked('tunnel tun0 authentication')).toBe(false)
 })
 
+it('masks every secret of the VPN servers', () => {
+  for (const path of [
+    'protocols ospf area 1 virtual-link 192.0.2.2 authentication plaintext-password',
+    'protocols ospf area 1 virtual-link 192.0.2.2 authentication md5 key-id 1 md5-key',
+    'vrf name red protocols ospf area 1 virtual-link 192.0.2.2 authentication md5 key-id 1 md5-key',
+    'vpn l2tp remote-access authentication radius dynamic-author key',
+    'vpn sstp authentication radius server 192.0.2.9 key',
+    'vpn pptp remote-access ppp-options ipv6-peer-interface-id-secret',
+    'vpn l2tp remote-access ipsec-settings authentication x509 passphrase',
+    'service pppoe-server authentication local-users username alice password',
+    'service pppoe-server authentication radius server 192.0.2.9 key',
+    'service pppoe-server authentication radius dynamic-author key',
+    'service pppoe-server ppp-options ipv6-peer-interface-id-secret',
+    'service ipoe-server authentication radius server 192.0.2.9 key',
+    'service ipoe-server authentication radius dynamic-author key',
+    'vpn ipsec profile offices authentication pre-shared-secret',
+    'vpn ipsec authentication ppk offices secret',
+  ]) {
+    expect(isMaskedPath(path.split(' ')), path).toBe(true)
+  }
+})
+
 describe('isSensitivePath', () => {
   it('checks only the last path segment', () => {
     expect(isSensitivePath(['service', 'https', 'api', 'keys', 'id', 'ui', 'key'])).toBe(true)
@@ -133,6 +155,38 @@ describe('maskValue', () => {
     expect(carriesSecret({ path, value: 'https://bob:hunter2@example.com/a' })).toBe(true)
     expect(carriesSecret({ path, value: 'https://example.com/a' })).toBe(false)
     expect(carriesSecret({ path: ['firewall', 'global-options', 'geoip', 'maxmind-license-key'], value: 'x' })).toBe(true)
+  })
+
+  it('masks the login in the addresses of Telegraf, and the key of the second router', () => {
+    const telegraf = ['service', 'monitoring', 'telegraf']
+    for (const path of [
+      [...telegraf, 'loki', 'url'],
+      [...telegraf, 'prometheus', 'input', 'switch', 'url'],
+    ]) {
+      expect(maskValue(path, 'http://bob:hunter2@192.0.2.1/a')).toBe('http://••••••••@192.0.2.1/a')
+      expect(maskValue(path, 'http://192.0.2.1/a')).toBe('http://192.0.2.1/a')
+    }
+    expect(maskValue(['service', 'config-sync', 'secondary', 'key'], 'hunter2')).toBe(MASK_PLACEHOLDER)
+  })
+
+  it.each([
+    ['webproxy authentication ldap password', true],
+    ['webproxy authentication ldap bind-dn', false],
+    ['stunnel client mail options username', true],
+    ['stunnel client mail options password', true],
+    ['stunnel server web psk office secret', true],
+    ['stunnel server web psk office id', false],
+  ])('knows whether %s is a secret', (path, isSecret) => {
+    expect(maskValue(['service', ...path.split(' ')], 'hunter2')).toBe(isSecret ? MASK_PLACEHOLDER : 'hunter2')
+  })
+
+  it('masks only the login in the options of another proxy', () => {
+    const path = ['service', 'webproxy', 'cache-peer', 'hq', 'options']
+    const value = 'no-query login=bob:hunter2 default'
+    expect(maskValue(path, value)).toBe('no-query login=•••••••• default')
+    expect(carriesSecret({ path, value })).toBe(true)
+    expect(maskValue(path, 'no-query login=PASS')).toBe('no-query login=PASS')
+    expect(carriesSecret({ path, value: 'no-query login=PASS' })).toBe(false)
   })
 
   it('leaves a non-sensitive-looking environment variable value unchanged', () => {

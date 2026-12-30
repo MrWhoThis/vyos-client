@@ -1,4 +1,5 @@
 import path from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { expect, request, test, type Locator, type Page } from '@playwright/test'
 
 /** The app allows 50 commits per user in 5 minutes. The specs share them
@@ -41,11 +42,17 @@ export async function login(page: Page, username = specUser()): Promise<void> {
  * `safeApplyCommit`/`commitPendingChanges` function (or inlined
  * outright) in essentially every spec in this suite.
  */
-export async function commitPendingChanges(page: Page): Promise<void> {
+export async function commitPendingChanges(page: Page, timeout = 30_000): Promise<void> {
   await page.getByLabel('Safe apply').uncheck()
   await page.getByRole('button', { name: 'Commit', exact: true }).click()
-  await expect(page.getByText(/changes? queued/)).toHaveCount(0, { timeout: 30_000 })
+  await expect(page.getByText(/changes? queued/)).toHaveCount(0, { timeout })
 }
+
+/** The version of VyOS that the app shows, for a page that is signed in. Asks
+ * through the browser: with `page.request`, the connection to the app sometimes
+ * breaks off in the TLS handshake. */
+export const vyosVersion = (page: Page): Promise<string> =>
+  page.evaluate(async () => (await (await fetch('/api/system/info')).json()).version)
 
 /** A text field of a drawer, a settings form or an entry of a list. */
 export const textField = (scope: Page | Locator, label: string) =>
@@ -142,6 +149,17 @@ export async function configValue(...path: string[]): Promise<unknown> {
   return withVyosApi(async (call) => (await call('/retrieve', { op: 'returnValue', path }, true)).data ?? undefined)
 }
 
+/** Everything below a config path on the router, unmasked, or undefined if it
+ * isn't set or empty. */
+export async function configTree(...path: string[]): Promise<unknown> {
+  return withVyosApi(async (call) => (await call('/retrieve', { op: 'showConfig', path }, true)).data ?? undefined)
+}
+
+/** The output of an operational command, such as `show ip access-list 10`. */
+export async function showOutput(...path: string[]): Promise<string> {
+  return withVyosApi(async (call) => String((await call('/show', { op: 'show', path })).data ?? ''))
+}
+
 /**
  * Whether this VyOS release has a config path, for the options that older
  * ones reject. The path must not be set: this deletes it, which only fails if
@@ -155,6 +173,11 @@ export async function vyosHas(...path: string[]): Promise<boolean> {
   })
 }
 
+/** The output of a show command. */
+export async function show(...path: string[]): Promise<string> {
+  return withVyosApi(async (call) => String((await call('/show', { op: 'show', path })).data))
+}
+
 /** Stops the timer of a commit-confirm and returns whether one was running. */
 export async function stopTimer(): Promise<boolean> {
   return withVyosApi(async (call) => {
@@ -166,6 +189,14 @@ export async function stopTimer(): Promise<boolean> {
 type VyosAnswer = { success: boolean; data?: unknown; error?: string }
 type VyosCall = (endpoint: string, payload: unknown, canFail?: boolean) => Promise<VyosAnswer>
 
+class BadGateway extends Error {}
+
+/**
+ * Calls VyOS's REST API. The API of some versions crashes at times, and nginx
+ * then answers with 502 until it is back. `run` starts again after that, for up
+ * to a minute, and has to look again at what it depends on: VyOS can have done
+ * what the failed call asked for.
+ */
 async function withVyosApi<T>(run: (call: VyosCall) => Promise<T>): Promise<T> {
   const baseUrl = process.env.VYOS_API_URL
   const key = process.env.E2E_VYOS_API_KEY
@@ -173,16 +204,31 @@ async function withVyosApi<T>(run: (call: VyosCall) => Promise<T>): Promise<T> {
     throw new Error('VYOS_API_URL and E2E_VYOS_API_KEY must be set (run.sh exports both)')
   }
 
-  const api = await request.newContext({ baseURL: baseUrl, ignoreHTTPSErrors: true })
+  // VyOS takes half a minute to stop the web proxy.
+  const api = await request.newContext({ baseURL: baseUrl, ignoreHTTPSErrors: true, timeout: 60_000 })
+  const call: VyosCall = async (endpoint, payload, canFail) => {
+    const response = await api.post(endpoint, { multipart: { data: JSON.stringify(payload), key } })
+    if (response.status() === 502) {
+      throw new BadGateway(`VyOS ${endpoint} still answers with 502 Bad Gateway after a minute`)
+    }
+    const body = (await response.json()) as VyosAnswer
+    if (!body.success && !canFail) {
+      throw new Error(`VyOS ${endpoint} failed: ${body.error ?? response.status()}`)
+    }
+    return body
+  }
+
+  let giveUpAt: number | undefined
   try {
-    return await run(async (endpoint, payload, canFail) => {
-      const response = await api.post(endpoint, { multipart: { data: JSON.stringify(payload), key } })
-      const body = (await response.json()) as VyosAnswer
-      if (!body.success && !canFail) {
-        throw new Error(`VyOS ${endpoint} failed: ${body.error ?? response.status()}`)
+    for (;;) {
+      try {
+        return await run(call)
+      } catch (error) {
+        giveUpAt ??= Date.now() + 60_000
+        if (!(error instanceof BadGateway) || Date.now() >= giveUpAt) throw error
+        await sleep(2_000)
       }
-      return body
-    })
+    }
   } finally {
     await api.dispose()
   }

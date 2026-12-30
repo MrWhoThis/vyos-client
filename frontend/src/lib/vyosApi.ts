@@ -1,5 +1,6 @@
 import { apiRequest } from './api'
 import type { AddressConnection } from './diagnosticsApi'
+import type { AccelPppKind } from './vpnAccelPppForm'
 
 export interface LoginResponse {
   user: string
@@ -270,14 +271,22 @@ export interface SystemResources {
    * (e.g. running from a bare live CD before install) - not a request
    * failure, just nothing to show. */
   storage?: SystemStorage
+  /** When VyOS was asked, in milliseconds since 1970 by the clock of the
+   * backend. The same reading can come more than once. */
+  measuredAt: number
 }
 
 /** Live uptime, CPU, memory, and disk usage - distinct from
  * getSystemInfo (hostname/version, which can't change without a
  * commit+reboot). */
-export function getSystemResources(): Promise<SystemResources> {
-  return apiRequest<SystemResources>('/api/system/resources')
+export function getSystemResources(pollMs: number): Promise<SystemResources> {
+  return apiRequest<SystemResources>(`/api/system/resources?maxAge=${maxAge(pollMs)}`)
 }
+
+/** Lets the backend answer with what another tab has just loaded, so that more
+ * open tabs don't mean more work for the router. A bit less than the time
+ * between two polls: a single tab always gets a new reading. */
+const maxAge = (pollMs: number) => pollMs - 500
 
 export interface InterfaceAddress {
   family: string
@@ -332,13 +341,15 @@ export interface BondPort {
 
 export interface InterfacesResponse {
   interfaces: NetworkInterface[]
+  /** Like that of SystemResources. */
+  measuredAt: number
 }
 
 /** Live interface state (MAC, assigned IPv4/IPv6 addresses, link
  * status) - distinct from interface configuration, which the Config
  * Tree/Firewall zone UI cover separately. */
-export function getInterfaces(): Promise<InterfacesResponse> {
-  return apiRequest<InterfacesResponse>('/api/interfaces')
+export function getInterfaces(pollMs: number): Promise<InterfacesResponse> {
+  return apiRequest<InterfacesResponse>(`/api/interfaces?maxAge=${maxAge(pollMs)}`)
 }
 
 /** Negotiated link of one Ethernet port. Either field is absent when
@@ -452,6 +463,20 @@ export function getRoutes(vrf: string): Promise<RoutesResponse> {
   return apiRequest<RoutesResponse>('/api/routes', { query: { vrf: vrf || undefined } })
 }
 
+/** An IPv4 route from elsewhere than the routing service. */
+export interface KernelRoute {
+  prefix: string
+  gateway: string
+  interface: string
+  metric: number
+  /** Whether it is the one in use for its prefix. */
+  selected: boolean
+}
+
+export function getKernelRoutes(vrf: string): Promise<{ routes: KernelRoute[] }> {
+  return apiRequest('/api/routes/kernel', { query: { vrf: vrf || undefined } })
+}
+
 export interface DHCPLease {
   ipAddress: string
   macAddress: string
@@ -510,6 +535,24 @@ export interface Neighbor {
 /** The ARP table for IPv4, and the NDP table for IPv6. */
 export function getNeighbors(family: 'ipv4' | 'ipv6'): Promise<{ neighbors: Neighbor[] }> {
   return apiRequest(`/api/neighbors/${family}`)
+}
+
+/** What must stay reachable for this app and the internet. */
+export interface AccessAddresses {
+  /** Where the browser connects from, unless a proxy or NAT is in between. */
+  client: string
+  /** The network of the route that leads there, if it is known. */
+  clientRoute: string
+  /** The IPv4 gateways of that route. */
+  clientGateways: string[]
+  /** The IPv4 gateways of the default route. */
+  gateways: string[]
+  /** Whether the router didn't tell a part of it. */
+  incomplete: boolean
+}
+
+export function getAccessAddresses(): Promise<AccessAddresses> {
+  return apiRequest('/api/access-addresses')
 }
 
 /** Syslog facility names `?source=facility&facility=<value>` accepts -
@@ -739,6 +782,20 @@ export function getIpsecTunnels(): Promise<{ tunnels: IpsecTunnel[] }> {
   return apiRequest('/api/vpn/ipsec/tunnels')
 }
 
+/** Another router that a DMVPN tunnel of this router knows. */
+export interface DmvpnPeer {
+  interface: string
+  /** The word of FRR, see PEER_KINDS in DmvpnPage.tsx. */
+  kind: string
+  /** In the tunnel. */
+  address: string
+  publicAddress?: string
+}
+
+export function getDmvpnPeers(): Promise<{ peers: DmvpnPeer[] }> {
+  return apiRequest('/api/vpn/dmvpn/peers')
+}
+
 /** The state of a peer. The texts are rounded sizes such as "1.21 MiB". */
 export interface WireguardPeerStatus {
   publicKey: string
@@ -759,6 +816,35 @@ export function getWireguardStatus(): Promise<{ interfaces: WireguardStatus[] }>
   return apiRequest('/api/interfaces/wireguard')
 }
 
+/** A device that is connected to a Wi-Fi network of this router. The names of
+ * the numbers are as the router sees it, in bytes. */
+export interface WirelessDevice {
+  mac: string
+  /** In dBm. Absent if the card doesn't tell. */
+  signal?: number
+  received: number
+  sent: number
+}
+
+export function getWirelessDevices(): Promise<{ interfaces: { name: string; devices: WirelessDevice[] }[] }> {
+  return apiRequest('/api/interfaces/wireless')
+}
+
+/** The reception of a mobile modem. What it doesn't tell is absent. */
+export interface Modem {
+  interface: string
+  /** Such as "lte". */
+  technology?: string
+  /** Such as "67%". */
+  signal?: string
+  operator?: string
+}
+
+/** Without modems that don't answer. Older versions of VyOS never do. */
+export function getModems(): Promise<{ modems: Modem[] }> {
+  return apiRequest('/api/interfaces/wwan')
+}
+
 /** A client that is connected to an OpenVPN server of this router. This is
  * personal data: don't store it in the browser. */
 export interface OpenvpnConnection {
@@ -776,7 +862,7 @@ export function getOpenvpnServers(): Promise<{ servers: { name: string; clients:
   return apiRequest('/api/interfaces/openvpn')
 }
 
-export type VpnServerKind = 'ipsec' | 'openconnect' | 'l2tp' | 'pptp' | 'sstp'
+export type VpnServerKind = 'ipsec' | 'openconnect' | AccelPppKind
 
 /** Someone who is connected, with the texts that VyOS prints. This is
  * personal data: don't store it in the browser. */
@@ -872,8 +958,47 @@ export interface BgpNeighborState {
   families: { name: string; received: number; sent?: number }[]
 }
 
-export function getBgpNeighbors(): Promise<{ neighbors: BgpNeighborState[] }> {
-  return apiRequest('/api/protocols/bgp/neighbors')
+/** The neighbors in a VRF, or with '' those of the router itself. */
+export function getBgpNeighbors(vrf = ''): Promise<{ neighbors: BgpNeighborState[] }> {
+  return apiRequest('/api/protocols/bgp/neighbors', { query: { vrf: vrf || undefined } })
+}
+
+/** Which routes of a BGP neighbor: those the router sends to it, or of those
+ * from the neighbor the ones that pass the filters, all, or the others. */
+export type BgpRouteKind = 'advertised' | 'accepted' | 'received' | 'rejected'
+
+export interface BgpRoute {
+  prefix: string
+  /** An address or an interface. Missing if it is the router itself. */
+  nextHop?: string
+  metric?: number
+  localPref?: number
+  weight: number
+  /** The AS numbers, the neighbor's first. */
+  path: string
+  origin: 'i' | 'e' | '?'
+  /** Whether BGP uses it. Only for accepted routes. */
+  best?: boolean
+}
+
+export interface BgpRoutesResponse {
+  routes: BgpRoute[]
+  /** There is also a default route, which isn't in the list. */
+  sendsDefault?: boolean
+  /** The router doesn't keep what the neighbor sent, so it can't tell. */
+  notKept?: boolean
+}
+
+export interface BgpRoutesQuery {
+  /** '' for the router itself. */
+  vrf: string
+  neighbor: string
+  family: 'ipv4' | 'ipv6'
+  kind: BgpRouteKind
+}
+
+export function getBgpRoutes({ vrf, ...query }: BgpRoutesQuery): Promise<BgpRoutesResponse> {
+  return apiRequest('/api/protocols/bgp/routes', { query: { ...query, vrf: vrf || undefined } })
 }
 
 /** A neighbor of OSPF or OSPFv3 on the router. */
@@ -889,8 +1014,44 @@ export interface OspfNeighbor {
   stateFor?: string
 }
 
-export function getOspfNeighbors(version: 'ospf' | 'ospfv3'): Promise<{ neighbors: OspfNeighbor[] }> {
-  return apiRequest(`/api/protocols/${version}/neighbors`)
+export function getOspfNeighbors(version: 'ospf' | 'ospfv3', vrf: string): Promise<{ neighbors: OspfNeighbor[] }> {
+  return apiRequest(`/api/protocols/${version}/neighbors`, { query: { vrf: vrf || undefined } })
+}
+
+/** A BFD session on the router, also one that a route or a routing protocol
+ * has started. */
+export interface BfdSession {
+  peer: string
+  /** Absent for the default one. */
+  vrf?: string
+  interface?: string
+  /** "up", "down", "init" or "shutdown". */
+  state: string
+  /** How long it has been up or down, by the clock of the router. */
+  stateFor?: string
+  /** Why it went down, in the words of the routing service. */
+  reason?: string
+  /** In milliseconds, only while it is up. */
+  detectionTime?: number
+  /** Whether it has an entry of its own in the configuration. */
+  configured: boolean
+}
+
+export function getBfdSessions(): Promise<{ sessions: BfdSession[] }> {
+  return apiRequest('/api/protocols/bfd/sessions')
+}
+
+export interface IgmpProxyStatus {
+  /** False if it is paused or has given up. */
+  running: boolean
+  /** The multicast traffic since the start of the proxy. */
+  interfaces: { name: string; packetsIn: number; packetsOut: number; bytesIn: string; bytesOut: string }[]
+  /** The groups that the router receives on each interface. */
+  groups: { interface: string; address: string }[]
+}
+
+export function getIgmpProxyStatus(): Promise<IgmpProxyStatus> {
+  return apiRequest('/api/protocols/igmp-proxy/status')
 }
 
 /** What the router does with a time server. "wrong" and "variable" ones are
@@ -956,6 +1117,16 @@ export function getLldpNeighbors(): Promise<{ neighbors: LldpNeighbor[] }> {
   return apiRequest('/api/service/lldp/neighbors')
 }
 
+export interface VppStatus {
+  /** Why VPP doesn't run, or not completely, in VyOS's words. */
+  problem?: string
+  interfaces: { name: string; up: boolean }[]
+}
+
+export function getVppStatus(): Promise<VppStatus> {
+  return apiRequest('/api/vpp/status')
+}
+
 /** What the router runs on, in VyOS's words. Empty if VyOS doesn't know it. */
 export interface Hardware {
   /** "bare metal", "container" or such as "KVM guest". */
@@ -1018,15 +1189,32 @@ export function getSshBlocked(): Promise<{ addresses: string[] }> {
   return apiRequest('/api/service/ssh/blocked')
 }
 
-export interface GeoipDatabase {
+/** Something that the router downloads. */
+export interface DownloadedFile {
   present: boolean
   /** The date as VyOS lists it, such as "Dec 24 00:15" or "Nov 11 2025". */
   modified?: string
 }
 
 /** The database with the addresses of all countries. */
-export function getGeoipDatabase(): Promise<GeoipDatabase> {
+export function getGeoipDatabase(): Promise<DownloadedFile> {
   return apiRequest('/api/firewall/geoip-database')
+}
+
+/** The rules that Suricata has downloaded. */
+export function getSuricataRules(): Promise<DownloadedFile> {
+  return apiRequest('/api/service/suricata/rules')
+}
+
+/** The categories of websites that the router has downloaded for the URL filter. */
+export interface WebproxyLists {
+  categories: string[]
+  /** See DownloadedFile. */
+  modified?: string
+}
+
+export function getWebproxyLists(): Promise<WebproxyLists> {
+  return apiRequest('/api/service/webproxy/lists')
 }
 
 /** An address that a firewall rule has added to a dynamic group. */

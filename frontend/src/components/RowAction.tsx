@@ -9,6 +9,7 @@ import IconPencil from '@tabler/icons-react/icons/IconPencil'
 import IconPlayerPause from '@tabler/icons-react/icons/IconPlayerPause'
 import IconPlayerPlay from '@tabler/icons-react/icons/IconPlayerPlay'
 import IconPlus from '@tabler/icons-react/icons/IconPlus'
+import IconRoute from '@tabler/icons-react/icons/IconRoute'
 import IconStar from '@tabler/icons-react/icons/IconStar'
 import IconTrash from '@tabler/icons-react/icons/IconTrash'
 
@@ -24,6 +25,7 @@ const KINDS = {
   reveal: { label: 'Reveal', icon: IconEye },
   up: { label: 'Move up', icon: IconArrowUp },
   down: { label: 'Move down', icon: IconArrowDown },
+  routes: { label: 'Show the routes of', icon: IconRoute },
   hide: { label: 'Hide', icon: IconEyeOff },
 }
 

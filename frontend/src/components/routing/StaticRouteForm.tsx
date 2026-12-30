@@ -1,11 +1,9 @@
 import { Alert, Fieldset, SimpleGrid, Stack, Text } from '@mantine/core'
 import { useState } from 'react'
 import { useInterfaceNames } from '../../hooks/useInterfaceNames'
-import { useQueuedConfig } from '../../hooks/useQueuedConfig'
-import { useVrfNames } from '../../hooks/useVrfNames'
-import { child, childEntries } from '../../lib/configTree'
+import { useVrfChoices } from '../../hooks/useVrfNames'
 import { descriptionError, ipAddressError, newNameError, numberError, prefixError } from '../../lib/fieldChecks'
-import { keptEntries, missingError } from '../../lib/formFields'
+import { missingError } from '../../lib/formFields'
 import type { Queued } from '../../lib/queuedRows'
 import {
   blankDiscard,
@@ -24,6 +22,7 @@ import {
 } from '../../lib/staticRouteForm'
 import { queueChanges } from '../../store/pendingChanges'
 import CheckField from '../CheckField'
+import BfdProfileField from './BfdProfileField'
 import EntriesField from '../EntriesField'
 import FormDrawer from '../FormDrawer'
 import InterfaceField from '../InterfaceField'
@@ -39,7 +38,11 @@ const FAMILIES = [
 ] as const
 
 interface StaticRouteFormProps {
+  /** Where the routes are, see VrfScope. */
+  base: string[]
   family: RouteFamily
+  /** Where the route is, such as " in table 100". Empty for the normal ones. */
+  place: string
   /** The routing table, if not the main one. */
   table?: string
   /** undefined = adding a new route. */
@@ -48,16 +51,24 @@ interface StaticRouteFormProps {
   suggested?: string
   /** All routes of the family in the table. */
   routes: Queued<StaticRoute>[]
+  /** The destinations that have a failover route too. */
+  failover: string[]
+  /** The address of the user's device, if a route to `destination` leads there. */
+  clientOf?: (destination: string) => string
   onClose: () => void
 }
 
 /** The drawer to add or edit a static route. */
 export default function StaticRouteForm({
+  base,
   family,
+  place,
   table,
   route,
   suggested = '',
   routes,
+  failover,
+  clientOf,
   onClose,
 }: StaticRouteFormProps) {
   const { label, prefix, nextHop } = FAMILIES.find((f) => f.family === family)!
@@ -65,18 +76,12 @@ export default function StaticRouteForm({
   const [destinationInput, setDestination] = useState(route?.destination ?? suggested)
   const [values, setValues] = useState<StaticRouteValues>(route ?? blankStaticRoute())
   const interfaceNames = useInterfaceNames()
-  const vrfNames = useVrfNames()
-  const { rows } = useQueuedConfig('protocols')
-  const bfdProfiles = keptEntries(
-    rows(
-      (protocols) => childEntries(child(protocols, 'bfd'), 'profile').map(([name]) => ({ name })),
-      ({ name }) => ['protocols', 'bfd', 'profile', name],
-    ),
-  ).map(({ name }) => name)
+  const vrfs = useVrfChoices()
 
   const destination = destinationInput.trim()
-  const name = `static route ${destination}${table ? ` in table ${table}` : ''}`
-  const ops = staticRouteToOps(family, destination, route, values, table)
+  const client = clientOf?.(destination)
+  const name = `static route ${destination}${place}`
+  const ops = staticRouteToOps(base, family, destination, route, values, table)
   const hasPath =
     values.nextHops.length + values.interfaces.length + values.dhcpInterfaces.length > 0 ||
     DISCARD_KINDS.some((kind) => values[kind].active)
@@ -136,10 +141,10 @@ export default function StaticRouteForm({
           <SuggestField
             label="Through VRF"
             placeholder="the same"
-            suggestions={['default', ...vrfNames]}
+            suggestions={vrfs ?? []}
             value={path.vrf}
             onChange={(vrf) => updatePath({ vrf })}
-            error={path.vrf.trim() !== 'default' && missingError(path.vrf.trim(), vrfNames, 'VRF')}
+            error={missingError(path.vrf.trim(), vrfs, 'VRF')}
             hint={`The VRF that ${isNextHop ? 'the address is reachable in' : 'the interface belongs to'}, if it is not the one of this route. default is the router itself.`}
           />
           <TextField
@@ -164,14 +169,7 @@ export default function StaticRouteForm({
         )}
         {path.bfd && (
           <>
-            <SuggestField
-              label="BFD profile"
-              placeholder="default settings"
-              suggestions={bfdProfiles}
-              value={path.bfdProfile}
-              onChange={(bfdProfile) => updatePath({ bfdProfile })}
-              hint="Timers of BFD. There is no page for profiles yet: add them in the Config Tree at protocols bfd profile."
-            />
+            <BfdProfileField value={path.bfdProfile} onChange={(bfdProfile) => updatePath({ bfdProfile })} />
             <CheckField
               label="Other routers are in between"
               value={path.bfdMultiHop}
@@ -203,7 +201,7 @@ export default function StaticRouteForm({
 
   return (
     <FormDrawer
-      title={route ? `Edit ${name}` : `Add ${label} route${table ? ` to table ${table}` : ''}`}
+      title={route ? `Edit ${name}` : `Add ${label} route${place}`}
       dirty={ops.length > 0 || (!route && destination !== suggested)}
       onSubmit={() => queueChanges(ops, { kind: route ? 'changed' : 'new', text: name })}
       onClose={onClose}
@@ -214,6 +212,18 @@ export default function StaticRouteForm({
             <Alert color="yellow" py="xs">
               This is the default route. If its path doesn't work, the router can lose its internet access, and you can
               lose access to this app. Use Safe apply for such a change.
+            </Alert>
+          )}
+          {client && (
+            <Alert color="yellow" py="xs">
+              This route leads to your own device ({client}). If its path doesn&apos;t work, you can lose access to this
+              app. Use Safe apply for such a change.
+            </Alert>
+          )}
+          {failover.includes(destination) && (
+            <Alert color="yellow" py="xs">
+              There is also a failover route to this destination. The router only uses this static route while none of its
+              gateways answers.
             </Alert>
           )}
           <TextField

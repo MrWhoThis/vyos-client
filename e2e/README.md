@@ -73,7 +73,10 @@ older Stream release doesn't get hidden by rolling passing fine.
      feed/API at all - that page is the only source of truth). Neither
      auto-merges (see `renovate.json`'s own comment on why): run
      `e2e.yml` manually (or wait for the next scheduled Monday run)
-     against a pending bump before merging it.
+     against a pending bump before merging it. `parity.yml` checks its
+     options without a VM. The run also has all that the lists of options
+     need: update them in the same pull request, with steps 4 and 5 of
+     "Updating the lists" below.
    - **`VYOS_STREAM_1_TAG` through `VYOS_STREAM_3_TAG`** are manually
      curated - not something Renovate can discover automatically, for
      the same "no API" reason. See "Re-pinning VyOS Stream" below for
@@ -129,6 +132,90 @@ older Stream release doesn't get hidden by rolling passing fine.
    falls back to `npx playwright install --with-deps chromium`. Bump
    both together if you update one.
 
+### Parity with VyOS versions
+
+[docs/vyos-parity.md](../docs/vyos-parity.md) shows for each pinned version
+which options the app covers. It is generated from:
+
+| File | Content |
+|---|---|
+| `.cache/<version-key>/options.json` | all options of a version. `list-options.sh` reads them from the ISO, without a VM. Delete these files after a change of `parity/extract.py`: otherwise the old ones are used |
+| `.cache/form-fields.jsonl` | the fields of all forms. `npm run fields` in `frontend/` collects them while the unit tests run. The names, values and keys in it are invented by these tests |
+| `tests/logs/committed-<version-key>.txt` | what the specs have set from a page. `run.sh` writes it, and ends it with `complete` if all specs passed. Specs that use the Config Tree don't count |
+| `parity/exceptions.json` | written by hand: options that the app leaves out, that have no page, or that a version lacks, with a reason |
+
+`parity/check.mjs` compares them. It keeps two lists in the repository, which
+are never edited by hand: `parity/covered.txt` has the options with a field, and
+`parity/tested.txt` those that a spec has set, with the tags of the Stream
+releases, or `rolling`.
+
+| When | Check | Fails if |
+|---|---|---|
+| a pull request changes a tag in `vyos-versions.env` (`parity.yml`) | `check.mjs version` | the version lacks an option that the app has a field for, without an exception |
+| after a complete run of the specs (`e2e.yml`) | `check.mjs run` | an option that was tested on this version before wasn't set now |
+| in the same run | `check.mjs fields` | not because of a difference: it lists where `covered.txt` is out of date. It needs the command lists of all versions |
+
+The results are in the summary of each job. A pull request that changes
+something else in `e2e/` only runs the tests of the check itself.
+
+**Known problems on Stream:** some forms don't say that an older version lacks
+an option. The check of a Stream version fails as long as there are such
+fields. The summary lists the missing options in two groups: "New" are those
+that the version before still had, which is what the update has broken. "Not
+new" are those that it lacked too.
+
+#### Updating the lists
+
+After adding a page or a field, or when a summary says that a list is out of
+date. After an update of a pinned version, start with step 3, or with step 4 if
+`e2e.yml` has already passed on its branch:
+
+1. Remove the exceptions of the options that now have a field. If a version
+   lacks an option, let the form say so, and add an exception of the kind
+   `missing`.
+2. Check that the fields are found. Tables passed to `fieldOps` and changes with
+   `op` and `path` are found if a unit test runs that code. Add what no test
+   reaches to
+   [calls.tsx](../frontend/src/test/formFields/calls.tsx), such as further kinds
+   of an entry.
+   - `SHOWN_WITH` in that file follows the layout of
+     [RuleFields.tsx](../frontend/src/components/firewall/RuleFields.tsx). Change
+     it too if a field of a firewall rule depends on another option.
+   - If a form hides a field for one kind of entry, add it to `HIDDEN` in
+     [hook.ts](../frontend/src/test/formFields/hook.ts). Otherwise it counts as
+     covered.
+3. Push the branch and run `e2e.yml` on it. All five versions have to pass
+   the specs. The comparison after them may fail.
+
+   ```sh
+   gh workflow run e2e.yml --ref <branch>
+   gh run list --workflow e2e.yml --branch <branch>   # shows the ID of the run
+   ```
+
+   If only some versions fail, for example because of a slow router, repeat the
+   failed jobs. Their results replace the old ones, the others stay:
+
+   ```sh
+   gh run rerun <run-id> --failed
+   ```
+4. With the same commit checked out, download the results, put them in place
+   and update the lists and the page. GitHub keeps them for 14 days. `update`
+   refuses command lists of other builds than the pinned ones. It can't tell for
+   the fields and the committed options, so take all files from the same run.
+
+   ```sh
+   results="$(mktemp -d)"
+   gh run download <run-id> -D "$results" -p 'parity-*' -p form-fields
+   cp -r "$results"/parity-*/. e2e/
+   cp "$results/form-fields/form-fields.jsonl" e2e/.cache/
+   node e2e/parity/check.mjs update e2e/tests/logs
+   ```
+5. Read what it prints, above all "No longer covered", "No longer tested" and
+   "Missing … without a reason", and commit the three files.
+
+Without GitHub, run `e2e/run.sh` for each version key and `npm run fields` in
+`frontend/`, then the last command.
+
 ### Re-pinning VyOS Stream
 
 `VYOS_STREAM_1_TAG` through `VYOS_STREAM_3_TAG` (`vyos-versions.env`)
@@ -141,6 +228,19 @@ for the exact tags. Since Stream itself only ships ~quarterly, this
 needs a human touch a few times a year at most - re-run the suite (at
 least against the newly-shifted-in `stream-3`) to confirm it still
 passes before merging.
+
+In the same pull request, go through `parity/exceptions.json`:
+
+1. Add the new tag to each `missing` exception that still applies to the new
+   release, and to the `no-page` ones that name versions. Otherwise
+   docs/vyos-parity.md says that no reason is recorded for these options.
+   The summary of `parity.yml` for `stream-0` lists them under "Not new".
+2. Remove the tag of the dropped release.
+
+Then update the lists as described above. `parity/tested.txt` names the
+releases by their tags, so what was tested on them stays valid. The new release
+starts empty, and `update` removes the dropped one. The new command lists are
+made by themselves, because the tags have changed.
 
 ### What's actually tested
 
@@ -217,13 +317,26 @@ router, with a prefix that is only configured, then changed and deleted),
 `interfaces-virtual.spec.ts` (two tunnels that connect the router with a VRF of
 its own, traced through, a VTI with a peer, a dummy interface and an address of the
 loopback interface, created, changed and deleted),
+`interfaces-rare.spec.ts` (VLANs in VLANs and MACsec over a virtual cable to a VRF,
+both traced through, VXLAN, GENEVE, L2TPv3 and pseudo-Ethernet, and an input interface
+with a QoS policy, created, changed and deleted),
+`interfaces-wireless.spec.ts` (a Wi-Fi network with WPA3 and a client that connects to it,
+both on simulated cards, then on 5 GHz in a bridge, an SSTP client that connects to the
+server of the same router, and the settings of a mobile connection and 802.1X),
 `static-routes.spec.ts` (IPv4 and IPv6 routes, created, changed and
-deleted, and looked up in the live routes), `firewall.spec.ts` (an IPv4
+deleted, and looked up in the live routes), `failover-routes.spec.ts` (a VRF with two
+lines, of which the first fails behind its gateway, and static routes of the VRF, likewise),
+`routing-more.spec.ts` (a static route that disappears when BFD notices a loss, fixed ARP
+entries and the neighbor proxy, and multicast that the IGMP proxy forwards from one VRF to
+another, created, changed and deleted),
+`firewall.spec.ts` (an IPv4
 and an IPv6 ruleset with rules, a move, an IPv6 group and global options,
 created, changed and deleted, and the hits of an input rule),
 `firewall-rule-options.spec.ts` (rules with nearly every condition and action,
 defaults of rulesets and global options, likewise, and what is left of a rule
-when all of them are removed), `firewall-groups.spec.ts` (nested, remote and dynamic groups, rules and a policy route with
+when all of them are removed), `firewall-chains.spec.ts` (raw and bridge rulesets and a
+flowtable, created, changed and deleted, with a device behind a bridge that is blocked,
+untracked and reached again), `firewall-groups.spec.ts` (nested, remote and dynamic groups, rules and a policy route with
 countries, and where their database comes from, created, changed and deleted, with a
 list from a small server of the test), `firewall-zones.spec.ts` (zones with
 members and rulesets of both families, likewise),
@@ -231,7 +344,8 @@ members and rulesets of both families, likewise),
 and deleted, the hits of a destination rule, and the state and traffic of an active
 translation), `nat-options.spec.ts` (load balancing,
 mappings, domain names, interface and MAC groups of NAT rules, likewise), `nat-ipv6.spec.ts` (NAT66 rules
-and a NAT64 rule with pools, likewise, and DNS64), `dhcp.spec.ts` (the server switched on
+and a NAT64 rule with pools, likewise, and DNS64), `nat-cgnat.spec.ts` (pools and rules,
+likewise, with the address and port that a server behind a virtual cable sees), `dhcp.spec.ts` (the server switched on
 from the list of services with two networks, ranges and reservations, then
 changed and paused), `dhcp-options.spec.ts` (network boot, routes, a client class,
 DNS updates with a key and high availability, and the lease of a real client in a VRF,
@@ -239,13 +353,17 @@ made static), `qos.spec.ts` (policies of every type, some with classes, matches 
 match group, assigned to eth1, created, changed and deleted, and the live status of CAKE),
 `policy.spec.ts` (prefix, AS path and community
 lists and a route map, created, changed and deleted),
+`policy-route-maps.spec.ts` (access lists and a route map with the rarer conditions and
+changes, created, changed, moved and deleted, and that they arrive in the routing service),
 `policy-local-route.spec.ts` (IPv4 and IPv6 rules, created, changed and
 deleted), `policy-routes.spec.ts` (a policy, its rules and routing tables with
 their routes, created, changed, moved and deleted), `service-console-server.spec.ts` (devices, likewise),
 `service-mdns.spec.ts` (switched on, changed and paused), `vpn.spec.ts` (IPsec
 peers with a pre-shared key, a certificate and a key pair, IKEv2 remote
 access, L2TP and OpenConnect, created, changed and deleted, with a tunnel that
-is down and empty lists of connected users), `load-balancing.spec.ts` (HAProxy
+is down and empty lists of connected users), `vpn-extras.spec.ts` (a DMVPN hub and a
+spoke on the same router that signs in to it, and the rare options of all VPN servers, set
+and cleared), `load-balancing.spec.ts` (HAProxy
 services, backends and rules, created, changed and removed),
 `load-balancing-wan.spec.ts` (an interface with failing checks and rules,
 likewise),
@@ -259,7 +377,8 @@ password-protected user, confirming the password is never exposed
 anywhere including the Config Tree, then changed and deleted),
 `system-more.spec.ts` (scheduled tasks, the commit archive, banners, operators,
 RADIUS, one-time codes, system options and rare options of syslog, likewise, and
-that their secrets are masked),
+that their secrets are masked), `system-network.spec.ts` (connection tracking
+with its rules, NetFlow, sFlow and the IP options, likewise),
 `system.spec.ts` (settings, static host names and syslog, created, changed
 and deleted), `service-snmp.spec.ts` (settings, a
 community, and a view, group, user and trap targets of version 3, set up in
@@ -273,12 +392,35 @@ forwarding and LLDP without a partner, and checks for updates against a small
 server of the test), `service-dns-records.spec.ts` (own DNS records of every
 type and the rare options of DNS forwarding, created, changed and deleted), `live-states.spec.ts` (the hardware of the VM, SSH host
 keys and blocked addresses, the members of a dynamic firewall group and the
-routes of a VRF), `routing-bgp.spec.ts` (neighbors, a peer group,
-networks and redistribution, created, changed and removed, and the state of
-neighbors that are shut down or don't answer),
+routes of a VRF), `routing-bgp.spec.ts` (a neighbor in a VRF
+that really exchanges routes through filters, a summary and redistribution with a
+route map, changed and removed, neighbors that are shut down or don't answer, and the
+rare options),
 `routing-ospf.spec.ts` (OSPF and OSPFv3 with areas, interfaces and keys,
-likewise) and `dashboard-hints.spec.ts` (a neighbor without an answer and a
+likewise, the rarer options, and routes between the router and a VRF, over a virtual
+link too), `vpp.spec.ts` (VyOS says why the VM is too small for VPP, see below),
+`service-telegraf.spec.ts` (all targets of Telegraf, of which a stand-in for Loki
+really gets values, the Blackbox exporter and a TWAMP server, created, changed and
+partly removed), `service-suricata.spec.ts` (an interface, groups and the log, likewise, without
+downloading rules), `service-pppoe-ipoe-server.spec.ts` (both servers with a customer who
+really connects, also in a VLAN, over IPv6 and with a fixed address, changed and removed),
+`service-config-sync.spec.ts` (what VyOS sends to a stand-in for the
+second router), `service-webproxy.spec.ts` (the web proxy with a login and a URL filter,
+created, changed and removed, and requests of the router that really pass through stunnel
+and the proxy until the filter blocks them) and `dashboard-hints.spec.ts` (a neighbor without an answer and a
 container without an image, listed on the Dashboard until they are deleted).
+
+`vpp.spec.ts` has a second test that creates, changes and removes everything in the VPP
+dataplane. It is skipped unless `E2E_VPP` is set, because it needs a VM with
+`VYOS_E2E_QEMU_MEM=9216`, and because the reserved memory and processor cores would change
+the VM for all other specs. VyOS drops both from the kernel's command line at each start of
+the live ISO, so they are set in the running VM, as root:
+
+```sh
+sysctl vm.nr_hugepages=1800
+echo 2-3 > /tmp/isolated
+mount --bind /tmp/isolated /sys/devices/system/cpu/isolated
+```
 
 Each of these areas needed real, this-suite-discovered VyOS behavior to
 actually pass - not just "does the request get accepted syntactically."
@@ -339,6 +481,18 @@ mid-suite - if a run dies with `connection refused` errors partway
 through with no VyOS-side error message, that's almost certainly what
 happened, not a real test failure; just retry once load settles.
 
+### Crashes of VyOS's API
+
+On 2026.02 and 2026.03, the API of VyOS crashes at times, and nginx answers
+with `502 Bad Gateway` until it is back. `helpers.ts` repeats its own calls
+for up to a minute, but a commit from the app fails, and with it the test.
+Playwright therefore tries each test up to three times. If one still fails, look
+for the text `502 Bad Gateway` in `tests/logs/vyos-client.log` at that time, and
+repeat the failed jobs. The status 502 alone says nothing: the app also logs it
+for requests that the browser has cancelled. On all versions,
+`service-ntp-https.spec.ts` causes the same text, because VyOS restarts its API
+for the options that it changes.
+
 ### Known gaps
 
 - **`AUTH_MODE=static` is deliberately not exercised here** - that mode
@@ -374,13 +528,28 @@ happened, not a real test failure; just retry once load settles.
   chosen table isn't tested.
 - **Load balancing of NAT rules** is only committed. That connections really reach
   all servers isn't tested.
+- **Offloading to a flowtable** is only committed, because the VM has no traffic with
+  many packets to forward. Hardware offload needs a network card that can do it.
 - **WAN load balancing** is only tested on eth1, which nothing is connected
   to. That a rule really spreads traffic isn't tested.
 - **VPN tunnels that are up and connected users aren't covered**, because
   there is no second machine to connect. The parsers are tested with
   examples instead.
+- **Mobile connections and 802.1X** are only committed, because the VM has no modem and no
+  switch that asks for a certificate. On 2025.11, mobile connections aren't covered at all: it
+  fails to save them without a modem.
+- **Wi-Fi with a real card isn't covered**, only with simulated ones.
+- **DMVPN over IPsec and direct connections between spokes aren't covered**, because IPsec
+  doesn't connect a router with itself. The spec only commits the IPsec profile.
+- **Files with settings for OpenConnect users aren't covered**, because VyOS wants them on
+  the router before the commit.
 - **One-time codes, bridges and logins of OpenVPN** are only configured. That a client
   can sign in with them isn't tested.
+- **A second router that takes over a config sync isn't covered**, because the suite has
+  one VM. The spec checks what VyOS sends.
+- **What Suricata finds isn't covered**, because its rules come from the internet.
+- **The categories of the URL filter and logins at the web proxy aren't covered**, because
+  they need the internet and an LDAP server. They are only configured.
 - **DHCPv6 leases aren't covered**, because no device asks for one: the spec
   only sees the empty list. The parser is tested with examples instead.
 - **DHCP high availability with a second router isn't covered**, only that VyOS
@@ -402,9 +571,6 @@ happened, not a real test failure; just retry once load settles.
   answers for everything itself. The parser is tested with examples instead.
 - **Certificates of clients for the HTTPS API aren't covered**, because requiring them
   would cut off the tests and the app.
-- **BGP/OSPF neighbor/peering behavior isn't exercised** - only
-  config that doesn't need a peer that answers, and the live state without
-  one. A real two-VM (or VM +
-  FRR container) setup would be needed to
-  test actual route exchange, a larger undertaking than this suite
-  currently attempts.
+- **Routing with a second router is only tested inside one VM**: BGP and OSPF
+  exchange real routes with a VRF of the same router. A BGP neighbor in the same AS,
+  BFD sessions of BGP or OSPF, and a real graceful restart aren't covered.

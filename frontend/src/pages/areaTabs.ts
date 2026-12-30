@@ -15,9 +15,18 @@ export const AREA_TABS = {
   protocols: [
     { to: '/protocols/live', label: 'Live Routes' },
     { to: '/protocols/static', label: 'Static Routes' },
+    { to: '/protocols/failover', label: 'Failover' },
     { to: '/protocols/bgp', label: 'BGP' },
     { to: '/protocols/ospf', label: 'OSPF' },
     { to: '/protocols/ospfv3', label: 'OSPFv3' },
+    { to: '/protocols/more', label: 'More' },
+  ],
+  bgp: [
+    { to: '/protocols/bgp/neighbors', label: 'Neighbors' },
+    { to: '/protocols/bgp/peer-groups', label: 'Peer Groups' },
+    { to: '/protocols/bgp/networks', label: 'Networks' },
+    { to: '/protocols/bgp/live-routes', label: 'Live Routes' },
+    { to: '/protocols/bgp/settings', label: 'Settings' },
   ],
   loadBalancing: [
     { to: '/load-balancing/wan', label: 'WAN' },
@@ -38,6 +47,7 @@ export const AREA_TABS = {
     { to: '/firewall/rulesets', label: 'Rulesets' },
     { to: '/firewall/groups', label: 'Groups' },
     { to: '/firewall/global-options', label: 'Global Options' },
+    { to: '/firewall/flowtables', label: 'Flowtables' },
   ],
   nat: [
     { to: '/nat/source', label: 'Source' },
@@ -45,6 +55,7 @@ export const AREA_TABS = {
     { to: '/nat/static', label: 'Static' },
     { to: '/nat/nat66', label: 'NAT66' },
     { to: '/nat/nat64', label: 'NAT64' },
+    { to: '/nat/cgnat', label: 'CGNAT' },
     { to: '/nat/translations', label: 'Translations' },
   ],
   vpn: [
@@ -52,6 +63,7 @@ export const AREA_TABS = {
     { to: '/vpn/ipsec-site-to-site', label: 'IPsec Site-to-Site' },
     { to: '/vpn/ipsec-remote-access', label: 'IPsec Remote Access' },
     { to: '/vpn/ipsec-settings', label: 'IPsec Settings' },
+    { to: '/vpn/dmvpn', label: 'DMVPN' },
     { to: '/vpn/l2tp', label: 'L2TP' },
     { to: '/vpn/pptp', label: 'PPTP' },
     { to: '/vpn/sstp', label: 'SSTP' },
@@ -90,6 +102,14 @@ export const AREA_TABS = {
     { to: '/system/upgrades', label: 'Upgrades' },
     { to: '/system/more', label: 'More' },
   ],
+  vpp: [
+    { to: '/system/vpp/overview', label: 'Overview' },
+    { to: '/system/vpp/interfaces', label: 'Interfaces' },
+    { to: '/system/vpp/nat44', label: 'NAT44' },
+    { to: '/system/vpp/cgnat', label: 'CGNAT' },
+    { to: '/system/vpp/acls', label: 'ACLs' },
+    { to: '/system/vpp/traffic-export', label: 'Traffic export' },
+  ],
   diagnostics: [
     { to: '/diagnostics/ping', label: 'Ping' },
     { to: '/diagnostics/traceroute', label: 'Traceroute' },
@@ -110,6 +130,20 @@ export const MORE_PAGES = {
     { to: '/interfaces/more/vti', title: 'VTI' },
     { to: '/interfaces/more/dummy', title: 'Dummy' },
     { to: '/interfaces/more/loopback', title: 'Loopback' },
+    { to: '/interfaces/more/vxlan', title: 'VXLAN' },
+    { to: '/interfaces/more/geneve', title: 'GENEVE' },
+    { to: '/interfaces/more/l2tpv3', title: 'L2TPv3' },
+    { to: '/interfaces/more/macsec', title: 'MACsec' },
+    { to: '/interfaces/more/pseudo-ethernet', title: 'Pseudo-Ethernet' },
+    { to: '/interfaces/more/virtual-ethernet', title: 'Virtual Ethernet' },
+    { to: '/interfaces/more/input', title: 'Input' },
+    { to: '/interfaces/more/wireless', title: 'Wi-Fi' },
+    { to: '/interfaces/more/wwan', title: 'Mobile (LTE and 5G)' },
+    { to: '/interfaces/more/sstpc', title: 'SSTP client' },
+  ],
+  protocols: [
+    { to: '/protocols/more/bfd', title: 'BFD' },
+    { to: '/protocols/more/igmp-proxy', title: 'IGMP proxy' },
   ],
   system: [
     { to: '/system/more/tasks', title: 'Scheduled tasks' },
@@ -117,8 +151,23 @@ export const MORE_PAGES = {
     { to: '/system/more/login', title: 'Login options' },
     { to: '/system/more/remote-login', title: 'RADIUS and TACACS+' },
     { to: '/system/more/options', title: 'System options' },
+    { to: '/system/more/conntrack', title: 'Connection tracking' },
+    { to: '/system/more/traffic-export', title: 'Traffic export (NetFlow and sFlow)' },
+    { to: '/system/more/ip', title: 'IP options' },
+    { to: '/system/vpp', title: 'VPP dataplane' },
   ],
 }
+
+/** The types of interfaces inside VPP, also for the search. */
+export const VPP_INTERFACE_PAGES = [
+  { to: '/system/vpp/interfaces/bonding', title: 'Bonding' },
+  { to: '/system/vpp/interfaces/bridge', title: 'Bridge' },
+  { to: '/system/vpp/interfaces/gre', title: 'GRE' },
+  { to: '/system/vpp/interfaces/ipip', title: 'IPIP' },
+  { to: '/system/vpp/interfaces/vxlan', title: 'VXLAN' },
+  { to: '/system/vpp/interfaces/loopback', title: 'Loopback' },
+  { to: '/system/vpp/interfaces/xconnect', title: 'Cross-connect' },
+]
 
 /** The pages of the services, also for the search. */
 export const SERVICE_PAGES = [
@@ -163,4 +212,17 @@ export const SERVICE_PAGES = [
   { to: '/service/event-handler', title: 'Event handler' },
   { to: '/service/console-server', title: 'Console server' },
   { to: '/service/monitoring', title: 'Monitoring' },
+  { to: '/service/suricata', title: 'Suricata' },
+  { to: '/service/config-sync', title: 'Config sync' },
+  {
+    to: '/service/webproxy',
+    title: 'Web proxy',
+    tabs: [
+      { to: '/service/webproxy/settings', label: 'Settings' },
+      { to: '/service/webproxy/url-filter', label: 'URL filter' },
+    ],
+  },
+  { to: '/service/stunnel', title: 'Stunnel' },
+  { to: '/service/pppoe-server', title: 'PPPoE server' },
+  { to: '/service/ipoe-server', title: 'IPoE server' },
 ]

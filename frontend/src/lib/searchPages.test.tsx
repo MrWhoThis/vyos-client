@@ -51,7 +51,7 @@ it('finds every page of an entry', () => {
 })
 
 it('only leads to pages that exist', () => {
-  const exists = (address: string) => all.some((route) => matchPath(route, address.replace(/#.*/, '')))
+  const exists = (address: string) => all.some((route) => matchPath(route, address.replace(/[?#].*/, '')))
   expect([...found, ...entryPages].filter((address) => !exists(address))).toEqual([])
   expect(new Set(found).size).toBe(found.length)
   expect(Object.keys(OTHER_WORDS).filter((address) => !found.includes(address))).toEqual([])
@@ -77,8 +77,8 @@ it.each(['conntrack', 'sessions', 'connections'])('finds both lists of connectio
 })
 
 it('finds other words only by their start', () => {
-  expect(titles('vlan')).toEqual(['Interfaces › Ethernet', 'Interfaces › Bridge'])
-  expect(titles('lan')).toBeUndefined()
+  expect(titles('vlan')).toEqual(['Interfaces › Ethernet', 'Interfaces › Bridge', 'Firewall › Rulesets'])
+  expect(titles('runk')).toBeUndefined()
 })
 
 it('finds all tabs of an area by its name', () => {
@@ -87,6 +87,7 @@ it('finds all tabs of an area by its name', () => {
     'Firewall › Rulesets',
     'Firewall › Groups',
     'Firewall › Global Options',
+    'Firewall › Flowtables',
   ])
 })
 

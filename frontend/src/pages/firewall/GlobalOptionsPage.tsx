@@ -1,4 +1,5 @@
-import { Alert, Fieldset, SimpleGrid, Stack } from '@mantine/core'
+import { Alert, Anchor, Fieldset, SimpleGrid, Stack, Text } from '@mantine/core'
+import { Link } from 'react-router-dom'
 import CheckField from '../../components/CheckField'
 import CheckGroupField from '../../components/CheckGroupField'
 import LoadState from '../../components/LoadState'
@@ -256,6 +257,13 @@ export default function GlobalOptionsPage() {
                 legend="Timeouts of idle connections (seconds)"
                 empty={isUnset(TIMEOUTS.map(({ key }) => key))}
               >
+                <Text size="xs" c="dimmed" mb="xs">
+                  For only some of the connections, see{' '}
+                  <Anchor component={Link} to="/system/more/conntrack" inherit>
+                    Connection tracking
+                  </Anchor>
+                  .
+                </Text>
                 <SimpleGrid cols={{ base: 1, xs: 2, md: 3 }} spacing="xs">
                   {TIMEOUTS.map(({ key, label, standard, hint }) => (
                     <TextField
@@ -378,7 +386,7 @@ export default function GlobalOptionsPage() {
                     label="Apply IPv4 rules to bridged traffic"
                     value={values.bridgedIpv4}
                     onChange={(value) => update('bridgedIpv4', value)}
-                    hint="Otherwise, the rulesets don't see traffic between the ports of a bridge."
+                    hint="Otherwise, the IPv4 rulesets don't see traffic between the ports of a bridge. Use this if the same rules should apply there as between networks. For rules of their own, also by MAC address or VLAN, use the bridge rulesets."
                   />
                   <CheckField
                     label="Apply IPv6 rules to bridged traffic"
@@ -390,7 +398,7 @@ export default function GlobalOptionsPage() {
                     options={BRIDGED}
                     value={values.bridgedAcceptInvalid}
                     onChange={(value) => update('bridgedAcceptInvalid', value)}
-                    hint="Connection tracking doesn't know these protocols. Only used by the output ruleset of the bridge firewall."
+                    hint="Connection tracking doesn't know these protocols. Only used by the bridge ruleset output."
                   />
                   <SuggestField
                     label="Offload established connections to flowtable"

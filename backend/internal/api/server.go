@@ -7,6 +7,7 @@ package api
 import (
 	"log/slog"
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	"github.com/walnuss0815/vyos-client/backend/internal/auth"
@@ -103,6 +104,12 @@ type Server struct {
 	// directly, each returning their own {"enabled": false} shape when
 	// off) and via handleSystemInfo (so the UI can leave out the page).
 	FileBrowserEnabled bool
+
+	// The live data that every open tab polls, see sharedReading.
+	interfaces sharedReading[[]vyos.Interface]
+	resources  sharedReading[systemResources]
+	// changes counts the requests that can have changed something.
+	changes atomic.Uint64
 }
 
 // Routes returns the fully-wired HTTP handler for the backend, with all
@@ -170,12 +177,19 @@ func (s *Server) Routes() http.Handler {
 	mux.Handle("GET /api/interfaces/{name}/link-changes", authed(s.handleLinkChanges))
 	mux.Handle("GET /api/interfaces/{name}/card", authed(s.handleEthernetCard))
 	mux.Handle("GET /api/interfaces/wireguard", authed(s.handleWireGuard))
+	mux.Handle("GET /api/interfaces/wireless", authed(s.handleWireless))
+	mux.Handle("GET /api/interfaces/wwan", authed(s.handleModems))
 	mux.Handle("GET /api/interfaces/openvpn", authed(s.handleOpenVPN))
 	mux.Handle("GET /api/bridges/macs", authed(s.handleBridgeMACs))
 	mux.Handle("GET /api/routes", authed(s.handleRoutes))
+	mux.Handle("GET /api/routes/kernel", authed(s.handleKernelRoutes))
 	mux.Handle("GET /api/protocols/bgp/neighbors", authed(s.handleBGPNeighbors))
+	mux.Handle("GET /api/protocols/bgp/routes", authed(s.handleBGPNeighborRoutes))
 	mux.Handle("GET /api/protocols/ospf/neighbors", authed(s.handleOSPFNeighbors))
 	mux.Handle("GET /api/protocols/ospfv3/neighbors", authed(s.handleOSPFv3Neighbors))
+	mux.Handle("GET /api/protocols/bfd/sessions", authed(s.handleBFDSessions))
+	mux.Handle("GET /api/protocols/igmp-proxy/status", authed(s.handleIGMPProxyStatus))
+	mux.Handle("GET /api/access-addresses", authed(s.handleAccessAddresses))
 	mux.Handle("GET /api/dhcp/leases", authed(s.handleDHCPLeases))
 	mux.Handle("GET /api/dhcp/client-leases", authed(s.handleDHCPClientLeases))
 	mux.Handle("GET /api/dhcpv6/leases", authed(s.handleDHCPv6Leases))
@@ -195,6 +209,8 @@ func (s *Server) Routes() http.Handler {
 
 	mux.Handle("GET /api/firewall/hits", authed(s.handleFirewallHits))
 	mux.Handle("GET /api/firewall/dynamic-groups/members", authed(s.handleDynamicGroupMembers))
+	mux.Handle("GET /api/service/suricata/rules", authed(s.handleSuricataRules))
+	mux.Handle("GET /api/service/webproxy/lists", authed(s.handleWebproxyLists))
 	mux.Handle("GET /api/firewall/geoip-database", authed(s.handleGeoIPDatabase))
 	mux.Handle("GET /api/nat/source/hits", authed(s.handleNATHits("nat", "source")))
 	mux.Handle("GET /api/nat/destination/hits", authed(s.handleNATHits("nat", "destination")))
@@ -222,10 +238,13 @@ func (s *Server) Routes() http.Handler {
 
 	mux.Handle("GET /api/pki/expiry", authed(s.handlePKIExpiry))
 
+	mux.Handle("GET /api/vpp/status", authed(s.handleVPPStatus))
+
 	mux.Handle("GET /api/vpn/ipsec/tunnels", authed(s.handleIPsecTunnels))
+	mux.Handle("GET /api/vpn/dmvpn/peers", authed(s.handleDMVPNPeers))
 	mux.Handle("GET /api/vpn/users/{server}", authed(s.handleVPNUsers))
 
-	return requestLogger(s.Logger)(mux)
+	return requestLogger(s.Logger)(s.countChanges(mux))
 }
 
 // commitRateLimited wraps h with s.CommitLimiter, keyed by the

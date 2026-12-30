@@ -91,6 +91,50 @@ describe('VrfPage', () => {
     expect(queuedOps()).toEqual([{ op: 'delete', path: ['vrf', 'name', 'blue'] }])
   })
 
+  it('says what to delete first, because older versions reject it together', async () => {
+    const vrf = (protocols: object) => ({ table: '100', protocols })
+    const data = { name: { a: vrf({ static: { route: {} } }), b: vrf({ failover: {} }), c: vrf({ static: {} }) } }
+    server.use(http.get('/api/config/tree', () => HttpResponse.json({ data })))
+    const user = userEvent.setup()
+    renderWithProviders(<VrfPage />)
+    await user.click(await screen.findByRole('button', { name: 'Delete VRF b' }))
+    expect(queuedOps()).toHaveLength(1)
+    await user.click(screen.getByRole('button', { name: 'Delete VRF a' }))
+    expect(await screen.findByText(/delete those first, commit/)).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    await user.click(screen.getByRole('button', { name: 'Delete VRF c' }))
+    expect(await screen.findByText(/has no routes.*delete “vrf name c protocols static”/)).toBeInTheDocument()
+    expect(queuedOps()).toHaveLength(1)
+  })
+
+  it('asks before it drops a new VRF that a queued interface uses', async () => {
+    const { add } = usePendingChangesStore.getState()
+    add({ op: { op: 'set', path: ['vrf', 'name', 'green', 'table'], value: '300' }, label: '' })
+    add({ op: { op: 'set', path: ['interfaces', 'dummy', 'dum1', 'vrf'], value: 'green' }, label: '' })
+    renderWithProviders(<VrfPage />)
+    const button = await screen.findByRole('button', { name: 'Delete VRF green' })
+    await waitFor(() => expect(button).not.toHaveAttribute('aria-disabled'))
+    await userEvent.click(button)
+    expect(await screen.findByText(/Still used by Interfaces: Dummy interface dum1\./)).toBeInTheDocument()
+    expect(queuedOps()).toHaveLength(2)
+  })
+
+  it('names what else uses the VRF', async () => {
+    const data = { vrf: VRF_CONFIG, protocols: { bfd: { peer: { '192.0.2.2': { vrf: 'blue' } } } } }
+    server.use(
+      http.get('/api/config/tree', ({ request }) => {
+        const path = new URL(request.url).searchParams.get('path')
+        return HttpResponse.json({ data: path === 'vrf' ? VRF_CONFIG : path ? null : data })
+      }),
+    )
+    renderWithProviders(<VrfPage />)
+    const button = await screen.findByRole('button', { name: 'Delete VRF blue' })
+    await waitFor(() => expect(button).not.toHaveAttribute('aria-disabled'))
+    await userEvent.click(button)
+    expect(await screen.findByText(/Still used by Protocols: BFD peer 192\.0\.2\.2\./)).toBeInTheDocument()
+    expect(queuedOps()).toEqual([])
+  })
+
   it('shows what is queued and lets a deletion be undone', async () => {
     const user = userEvent.setup()
     renderWithProviders(<VrfPage />)

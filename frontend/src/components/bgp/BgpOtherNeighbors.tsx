@@ -1,9 +1,11 @@
 import { describePrefixes } from '../../lib/bgpForm'
+import { bgpStatus } from '../../lib/routingNeighborState'
 import { compareNames } from '../../lib/sortable'
 import type { BgpNeighborState as State } from '../../lib/vyosApi'
 import DataTable, { type Column } from '../DataTable'
 import Section from '../Section'
 import BgpNeighborState from './BgpNeighborState'
+import BgpRoutesAction from './BgpRoutesAction'
 
 const columns: Column<State>[] = [
   {
@@ -24,7 +26,13 @@ export default function BgpOtherNeighbors({ neighbors }: { neighbors: State[] })
       title="Other live neighbors"
       help="Neighbors on the router without an entry of their own, such as those that connected from a listen range."
     >
-      <DataTable rows={neighbors} rowKey={(neighbor) => neighbor.name} columns={columns} empty="No other neighbors." />
+      <DataTable
+        rows={neighbors}
+        rowKey={(neighbor) => neighbor.name}
+        columns={columns}
+        actions={(neighbor) => bgpStatus(neighbor) === 'established' && <BgpRoutesAction neighbor={neighbor.name} />}
+        empty="No other neighbors."
+      />
     </Section>
   )
 }

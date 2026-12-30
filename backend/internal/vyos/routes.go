@@ -4,7 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/netip"
 	"regexp"
+	"slices"
+	"strconv"
 )
 
 // RouteFamily selects IPv4 or IPv6 for ShowRoutes.
@@ -153,4 +156,88 @@ func (c *Client) ShowRoutes(ctx context.Context, family RouteFamily, vrf string)
 		}
 	}
 	return out, nil
+}
+
+// KernelRoute is an IPv4 route that something else than FRR has added, such
+// as VyOS's check of failover routes.
+type KernelRoute struct {
+	Prefix    string `json:"prefix"`
+	Gateway   string `json:"gateway"`
+	Interface string `json:"interface"`
+	Metric    int    `json:"metric"`
+	// Selected is whether it is the one in use for its prefix.
+	Selected bool `json:"selected"`
+}
+
+// Such as "K>* 0.0.0.0/0 [0/1] via 192.0.2.1, eth1 onlink, weight 1, 00:00:14".
+var kernelRoutePattern = regexp.MustCompile(`(?m)^K(>?)\W+(\S+) \[\d+/(\d+)\] via ([\d.]+), ([^\s,]+)( inactive)?`)
+
+// ShowKernelRoutes returns the IPv4 kernel routes with a gateway of a VRF, or
+// with "" those outside of any VRF. VyOS has no JSON for them alone, and all
+// routes can be the whole internet.
+func (c *Client) ShowKernelRoutes(ctx context.Context, vrf string) ([]KernelRoute, error) {
+	path := []string{"ip", "route", "kernel"}
+	if vrf != "" {
+		if !IsVRFName(vrf) {
+			return nil, fmt.Errorf("vyos: invalid VRF name %q", vrf)
+		}
+		path = []string{"ip", "route", "vrf", vrf, "kernel"}
+	}
+	text, err := c.Show(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+
+	out := []KernelRoute{}
+	for _, m := range kernelRoutePattern.FindAllStringSubmatch(text, -1) {
+		metric, err := strconv.Atoi(m[3])
+		if err != nil || m[6] != "" {
+			continue
+		}
+		out = append(out, KernelRoute{Prefix: m[2], Gateway: m[4], Interface: m[5], Metric: metric, Selected: m[1] != ""})
+	}
+	return out, nil
+}
+
+// Such as "  * 192.0.2.1, via eth0, weight 1". The one behind a recursive
+// gateway has more spaces after the star.
+var gatewayPattern = regexp.MustCompile(`(?m)^\s+(?:\*\s+)?([\d.]+), via `)
+
+var routeEntryPattern = regexp.MustCompile(`(?m)^Routing entry for (\S+)`)
+
+// ShowDefaultGateways returns the IPv4 gateways of the default route outside
+// of any VRF, wherever it comes from.
+func (c *Client) ShowDefaultGateways(ctx context.Context) ([]string, error) {
+	text, err := c.Show(ctx, []string{"ip", "route", "0.0.0.0/0"})
+	if err != nil {
+		return nil, err
+	}
+	return parseGateways(text), nil
+}
+
+// ShowRouteTo returns the network of the route that leads to an address
+// outside of any VRF, or "" if there is none, and its IPv4 gateways.
+func (c *Client) ShowRouteTo(ctx context.Context, address netip.Addr) (network string, gateways []string, err error) {
+	family := "ip"
+	if address.Is6() {
+		family = "ipv6"
+	}
+	text, err := c.Show(ctx, []string{family, "route", address.WithZone("").String()})
+	if err != nil {
+		return "", nil, err
+	}
+	if m := routeEntryPattern.FindStringSubmatch(text); m != nil {
+		network = m[1]
+	}
+	return network, parseGateways(text), nil
+}
+
+func parseGateways(text string) []string {
+	gateways := []string{}
+	for _, m := range gatewayPattern.FindAllStringSubmatch(text, -1) {
+		if !slices.Contains(gateways, m[1]) {
+			gateways = append(gateways, m[1])
+		}
+	}
+	return gateways
 }

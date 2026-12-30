@@ -1,7 +1,21 @@
 import { Badge, Button } from '@mantine/core'
 import { useState, type ReactNode } from 'react'
-import { BGP_FAMILIES, bgpPeerPath, describePrefixes, type BgpPeer, type BgpPeerKind } from '../../lib/bgpForm'
+import {
+  BGP_FAMILIES,
+  bgpPeerPath,
+  describePrefixes,
+  filtersOf,
+  isInternalAs,
+  isShutDown,
+  SESSION_ENDS,
+  unfilteredFamilies,
+  type Bgp,
+  type BgpPeer,
+  type BgpPeerKind,
+} from '../../lib/bgpForm'
+import { keptEntries } from '../../lib/formFields'
 import type { Queued } from '../../lib/queuedRows'
+import { bgpStatus } from '../../lib/routingNeighborState'
 import { compareNames } from '../../lib/sortable'
 import type { BgpNeighborState as State } from '../../lib/vyosApi'
 import DataTable, { type Column } from '../DataTable'
@@ -10,9 +24,14 @@ import RowAction from '../RowAction'
 import Section from '../Section'
 import BgpNeighborState from './BgpNeighborState'
 import BgpPeerForm from './BgpPeerForm'
+import BgpRoutesAction from './BgpRoutesAction'
 
 const KINDS = {
-  neighbor: { title: 'Neighbors', noun: 'neighbor', help: undefined },
+  neighbor: {
+    title: 'Neighbors',
+    noun: 'neighbor',
+    help: '"No filter" marks a neighbor in another AS without a route map or list for one direction. What happens then is in its form.',
+  },
   'peer-group': {
     title: 'Peer groups',
     noun: 'peer group',
@@ -21,17 +40,29 @@ const KINDS = {
 }
 
 interface BgpPeerSectionProps {
+  root: string[]
+  bgp: Bgp
   kind: BgpPeerKind
   neighbors: Queued<BgpPeer>[]
   peerGroups: Queued<BgpPeer>[]
+  /** The groups with a listen range. */
+  listenGroups?: string[]
   /** The live state of a neighbor, from useBgpNeighborStates. */
   stateOf?: (name: string) => State | undefined
 }
 
 /** The BGP neighbors or the peer groups, which have the same settings. */
-export default function BgpPeerSection({ kind, neighbors, peerGroups, stateOf }: BgpPeerSectionProps) {
+export default function BgpPeerSection({
+  root,
+  bgp,
+  kind,
+  neighbors,
+  peerGroups,
+  listenGroups = [],
+  stateOf,
+}: BgpPeerSectionProps) {
   const { title, noun, help } = KINDS[kind]
-  const [form, setForm] = useState<{ peer?: BgpPeer }>()
+  const [form, setForm] = useState<{ peer?: Queued<BgpPeer> }>()
   const groupOf = (peer: BgpPeer) => peerGroups.find((group) => group.name === peer.peerGroup)
 
   function describeRemoteAs(peer: BgpPeer) {
@@ -44,10 +75,34 @@ export default function BgpPeerSection({ kind, neighbors, peerGroups, stateOf }:
     return active.map(({ label }) => label).join(', ') || 'none'
   }
 
-  function groupWarning(name: string) {
-    const members = neighbors.filter((peer) => peer.peerGroup === name && peer.queued !== 'deleted')
-    if (kind === 'neighbor' || members.length === 0) return
-    return `${members.map((peer) => peer.name).join(', ')} ${members.length === 1 ? 'is' : 'are'} in this group. VyOS rejects the commit until no neighbor uses it.`
+  function describeFilters(peer: BgpPeer) {
+    const group = groupOf(peer)
+    return BGP_FAMILIES.flatMap(({ key, label }) => {
+      const filters = filtersOf(peer[key], group?.[key])
+      return (['in', 'out'] as const)
+        .filter((direction) => filters[direction].length > 0)
+        .map((direction) => `${label} ${direction}: ${filters[direction].join(', ')}`)
+    }).join('; ')
+  }
+
+  function isUnfiltered(peer: BgpPeer) {
+    const group = groupOf(peer)
+    return (
+      kind === 'neighbor' &&
+      isInternalAs(peer.remoteAs || group?.remoteAs || '', bgp.systemAs) === false &&
+      unfilteredFamilies(peer, group).length > 0
+    )
+  }
+
+  const membersOf = (group: string) => keptEntries(neighbors).filter((peer) => peer.peerGroup === group)
+
+  function deleteWarning(peer: BgpPeer) {
+    if (kind === 'neighbor') return isShutDown(peer, groupOf(peer)) ? undefined : SESSION_ENDS
+    const { name } = peer
+    const users = membersOf(name).map((member) => member.name)
+    if (listenGroups.includes(name)) users.push('a listen range')
+    if (users.length === 0) return
+    return `Used by ${users.join(', ')}. VyOS rejects the commit until nothing uses the group.`
   }
 
   const liveColumn = (label: string, render: (state: State) => ReactNode): Column<BgpPeer> => ({
@@ -71,6 +126,7 @@ export default function BgpPeerSection({ kind, neighbors, peerGroups, stateOf }:
       ? [{ label: 'Peer group', render: (peer: BgpPeer) => peer.peerGroup, mono: true } satisfies Column<BgpPeer>]
       : []),
     { label: 'Routes', render: describeFamilies },
+    { label: 'Filters', render: describeFilters },
     ...(stateOf ? [liveColumn('Prefixes', describePrefixes)] : []),
     { label: 'Description', render: (peer) => peer.description },
   ]
@@ -85,20 +141,23 @@ export default function BgpPeerSection({ kind, neighbors, peerGroups, stateOf }:
           <>
             {peer.shutdown && <Badge color="gray">Shut down</Badge>}
             {peer.passive && <Badge color="gray">Passive</Badge>}
+            {isUnfiltered(peer) && <Badge color="yellow">No filter</Badge>}
           </>
         )}
         actions={(peer) => {
           const target = `BGP ${noun} ${peer.name}`
+          const state = stateOf?.(peer.name)
           return (
             <>
+              {state && bgpStatus(state) === 'established' && <BgpRoutesAction neighbor={state.name} />}
               {peer.queued !== 'deleted' && (
                 <RowAction kind="edit" target={target} onClick={() => setForm({ peer })} />
               )}
               <DeleteAction
                 row={peer}
-                path={bgpPeerPath(kind, peer.name)}
+                path={bgpPeerPath(root, kind, peer.name)}
                 target={target}
-                warning={groupWarning(peer.name)}
+                warning={deleteWarning(peer)}
               />
             </>
           )
@@ -107,11 +166,15 @@ export default function BgpPeerSection({ kind, neighbors, peerGroups, stateOf }:
       />
       {form && (
         <BgpPeerForm
+          root={root}
+          bgp={bgp}
           kind={kind}
           noun={noun}
           peer={form.peer}
           peers={kind === 'neighbor' ? neighbors : peerGroups}
           peerGroups={peerGroups}
+          members={kind === 'peer-group' && form.peer ? membersOf(form.peer.name) : undefined}
+          hasListenRange={!!form.peer && listenGroups.includes(form.peer.name)}
           onClose={() => setForm(undefined)}
         />
       )}

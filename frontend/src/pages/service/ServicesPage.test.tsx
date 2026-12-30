@@ -20,6 +20,8 @@ const SERVICE = {
   'console-server': {},
   'router-advert': {},
   'event-handler': {},
+  stunnel: { log: { level: 'info' } },
+  webproxy: { 'listen-address': { '192.0.2.1': {} }, 'url-filtering': { squidguard: {} } },
   'ndp-proxy': { 'route-refresh': '20000' },
   monitoring: { 'zabbix-agent': { server: '192.0.2.10' }, prometheus: { 'frr-exporter': {} } },
 }
@@ -56,20 +58,31 @@ describe('ServicesPage', () => {
       'mDNS repeater': 'Paused',
       'Console server': 'Off',
       'HTTPS API': 'Off',
+      'IPoE server': 'Off',
       SSH: 'On',
       LLDP: 'On',
       'Network events': 'Off',
+      'OWAMP server': 'Off',
+      'PPPoE server': 'Off',
+      'Prometheus Blackbox exporter': 'Off',
       'Prometheus FRR exporter': 'On',
       'Prometheus node exporter': 'Off',
       SNMP: 'Off',
+      Suricata: 'Off',
+      Telegraf: 'Off',
+      'TWAMP server': 'Off',
       'Zabbix agent': 'On',
       'Broadcast relay': 'Off',
+      'Config sync': 'Off',
       'Event handler': 'Off',
       NTP: 'On',
+      Stunnel: 'Off',
       'TFTP server': 'Off',
+      'Web proxy': 'On',
     })
     expect(row('DHCP server')).toHaveTextContent('2 networks')
     expect(row('NTP')).toHaveTextContent('1 server')
+    expect(row('Web proxy')).toHaveTextContent('with URL filter')
     expect(screen.queryByRole('checkbox')).not.toBeInTheDocument()
   })
 
@@ -77,7 +90,7 @@ describe('ServicesPage', () => {
     await open()
     expect(names().slice(0, 3)).toEqual(['DHCP relay', 'DHCP server', 'DHCPv6 relay'])
     await userEvent.click(screen.getByRole('button', { name: 'Service' }))
-    expect(names().slice(0, 3)).toEqual(['Broadcast relay', 'Console server', 'DHCP relay'])
+    expect(names().slice(0, 3)).toEqual(['Broadcast relay', 'Config sync', 'Console server'])
     await userEvent.click(screen.getByRole('button', { name: 'State' }))
     expect(names().slice(0, 7)).toEqual([
       'DHCP server',
@@ -86,7 +99,7 @@ describe('ServicesPage', () => {
       'Prometheus FRR exporter',
       'Zabbix agent',
       'NTP',
-      'DHCPv6 relay',
+      'Web proxy',
     ])
   })
 

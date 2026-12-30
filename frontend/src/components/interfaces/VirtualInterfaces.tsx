@@ -1,19 +1,23 @@
 import { Alert, Badge, Button, Text } from '@mantine/core'
+import { useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { useConnectionWarnings } from '../../hooks/useConnectionWarnings'
 import { useInterfaces } from '../../hooks/useInterfaces'
 import { useInterfaceUses } from '../../hooks/useInterfaceUses'
 import { useQueuedConfig } from '../../hooks/useQueuedConfig'
 import { formatBytes } from '../../lib/formatBytes'
+import { child } from '../../lib/configTree'
+import { keptEntries } from '../../lib/formFields'
 import type { InterfaceFormat } from '../../lib/interfaceConfigForm'
 import { mtuIpv6Error, type InterfaceOptions } from '../../lib/interfaceOptions'
-import { interfaceNameError, interfacePath, nextInterfaceName, parseInterfaces } from '../../lib/interfaceParse'
+import { interfaceNameError, interfaceNode, interfacePath, nextInterfaceName, parseInterfaces } from '../../lib/interfaceParse'
 import { isUp } from '../../lib/interfaceState'
 import type { Queued } from '../../lib/queuedRows'
 import { compareNames } from '../../lib/sortable'
 import { isSameNetwork } from '../../lib/tunnelAddresses'
 import type { NetworkInterface } from '../../lib/vyosApi'
 import { AreaAction } from '../AreaLayout'
+import CommitProblems from '../CommitProblems'
 import DataTable, { type Column } from '../DataTable'
 import DeleteAction from '../DeleteAction'
 import { DownUp } from '../InterfacesTable'
@@ -36,10 +40,20 @@ export interface VirtualInterfaceType<V extends InterfaceOptions>
   format: InterfaceFormat<V>
   /** What the names of new interfaces start with, such as "tun". */
   prefix: string
+  /** The lowest number in these names, if it isn't 0. */
+  firstNumber?: number
   /** For a type with a single interface that always exists: its name. */
   only?: string
+  /** For types whose traffic VyOS doesn't count completely. */
+  noTraffic?: boolean
   /** The configured addresses, if they aren't in `addresses`. */
   addressesOf?: (values: V) => string[]
+  /** What is wrong with the MTU, beyond the usual. `mtuOf` returns that of
+   * another interface, if it is known. */
+  checkMtu?: (values: V, mtuOf: (name: string) => number | undefined) => string | undefined
+  /** What keeps VyOS from accepting the interfaces, if no single form can know
+   * it. `tree` is the configuration of all types after the commit. */
+  problems?: (interfaces: Named<V>[], tree: unknown) => string[]
 }
 
 interface VirtualInterfacesProps<V extends InterfaceOptions> {
@@ -50,7 +64,10 @@ interface VirtualInterfacesProps<V extends InterfaceOptions> {
   stateColor?: (name: string, up: boolean) => string
   /** What the state means for this type, if "Up" and "Down" don't say it.
    * Gets the interface as it is on the router. */
-  describeState?: (iface: Named<V>, up: boolean) => { label: string; color: string }
+  describeState?: (iface: Named<V>, up: boolean, live: NetworkInterface) => { label: string; color: string }
+  /** What to say about an active interface that the router doesn't have, for
+   * types that only exist while they are connected. */
+  missingState?: { label: string; color: string }
 }
 
 /** The page for one type of interfaces that has no VLANs. */
@@ -59,9 +76,24 @@ export default function VirtualInterfaces<V extends InterfaceOptions>({
   columns = [],
   stateColor = (_, up) => (up ? 'green' : 'red'),
   describeState = ({ name }, up) => ({ label: up ? 'Up' : 'Down', color: stateColor(name, up) }),
+  missingState,
 }: VirtualInterfacesProps<V>) {
-  const { node, kind, format, prefix, only, addressesOf = ({ addresses }) => addresses, ...formProps } = type
-  const { rows, data, loaded, isError } = useQueuedConfig('interfaces')
+  const {
+    node,
+    kind,
+    format,
+    prefix,
+    firstNumber,
+    only,
+    noTraffic,
+    addressesOf = ({ addresses }) => addresses,
+    checkMtu,
+    problems,
+    ...formProps
+  } = type
+  const has = (field: 'addresses' | 'vrf') => !type.without?.includes(field)
+  const { rows, node: queuedNode, data, loaded, isError } = useQueuedConfig('interfaces')
+  const queryClient = useQueryClient()
   const live = useInterfaces()
   const warnings = useConnectionWarnings(data?.data)
   const uses = useInterfaceUses()
@@ -73,22 +105,42 @@ export default function VirtualInterfaces<V extends InterfaceOptions>({
   )
   const interfaces = only ? [theOnly(configured, only, format)] : configured
   const onRouter = parseInterfaces(data?.data, node, format.parse)
+  const { tree } = queuedNode((tree) => ({ tree }), ['interfaces'])
   const target = (name: string) => `${kind} ${name}`
+
+  function mtuOf(name: string): number | undefined {
+    const [mtu, before] = [tree, data?.data].map((config) => child(interfaceNode(name, config), 'mtu'))
+    if (mtu !== undefined) return Number(mtu)
+    // With an MTU that is about to be removed, the live one is outdated.
+    return before === undefined ? live.data?.find((iface) => iface.name === name)?.mtu : undefined
+  }
+
+  const isActive = (name: string) => name === only || onRouter.some((iface) => iface.name === name && !iface.disabled)
+  // After a commit, the last answer doesn't know a new interface yet.
+  const isOutdated = live.isError || (live.isFetching && queryClient.getQueryState(['interfaces'])?.isInvalidated)
 
   /** The state on the router. A new or disabled interface has none. */
   function liveOf(name: string): NetworkInterface | undefined {
-    const isActive = name === only || onRouter.some((iface) => iface.name === name && !iface.disabled)
-    return isActive ? live.data?.find((iface) => iface.name === name) : undefined
+    return isActive(name) ? live.data?.find((iface) => iface.name === name) : undefined
   }
 
   const allColumns: Column<Named<V>>[] = [
-    { label: 'Name', render: ({ name }) => name, compare: (a, b) => compareNames(a.name, b.name), mono: true },
     {
+      label: 'Name',
+      render: ({ name }: Named<V>) => name,
+      compare: (a: Named<V>, b: Named<V>) => compareNames(a.name, b.name),
+      mono: true,
+    },
+    // Those that only connect others inside VPP aren't in the live state.
+    (has('addresses') || !noTraffic) && {
       label: 'State',
-      render: ({ name }) => {
+      render: ({ name }: Named<V>) => {
         const iface = liveOf(name)
-        if (!iface) return
-        const state = describeState(onRouter.find((other) => other.name === name) ?? { ...format.blank, name }, isUp(iface))
+        const isMissing = !iface && live.data && !isOutdated && isActive(name)
+        const state = iface
+          ? describeState(onRouter.find((other) => other.name === name) ?? { ...format.blank, name }, isUp(iface), iface)
+          : isMissing && missingState
+        if (!state) return
         return (
           <Badge component="span" color={state.color} miw="max-content">
             {state.label}
@@ -97,10 +149,14 @@ export default function VirtualInterfaces<V extends InterfaceOptions>({
       },
     },
     ...columns,
-    { label: 'Addresses', render: (iface) => describeAddresses(addressesOf(iface), liveOf(iface.name)), mono: true },
-    {
+    has('addresses') && {
+      label: 'Addresses',
+      render: (iface: Named<V>) => describeAddresses(addressesOf(iface), liveOf(iface.name)),
+      mono: true,
+    },
+    !noTraffic && {
       label: 'Traffic',
-      render: ({ name }) => {
+      render: ({ name }: Named<V>) => {
         const { rxBytes, txBytes } = liveOf(name) ?? {}
         return (
           rxBytes !== undefined &&
@@ -111,9 +167,9 @@ export default function VirtualInterfaces<V extends InterfaceOptions>({
       },
       mono: true,
     },
-    ...(only ? [] : [{ label: 'VRF', render: ({ vrf }: Named<V>) => vrf, mono: true }]),
-    { label: 'Description', render: ({ description }) => description },
-  ]
+    !only && has('vrf') && { label: 'VRF', render: ({ vrf }: Named<V>) => vrf, mono: true },
+    { label: 'Description', render: ({ description }: Named<V>) => description },
+  ].filter((column) => column !== false)
 
   const addButton = only ? undefined : <Button onClick={() => setForm({})}>Add {kind}</Button>
   const editWarning = form?.iface && warnings.edit(form.iface.name)
@@ -124,6 +180,7 @@ export default function VirtualInterfaces<V extends InterfaceOptions>({
 
       {live.isError && interfaces.length > 0 && <LoadError>Failed to load the live state of the interfaces.</LoadError>}
       <LoadState loaded={loaded} isError={isError} error="Failed to load interface configuration.">
+        <CommitProblems problems={problems?.(keptEntries(interfaces), tree) ?? []} />
         <DataTable
           rows={interfaces}
           rowKey={({ name }) => name}
@@ -158,8 +215,8 @@ export default function VirtualInterfaces<V extends InterfaceOptions>({
           kind={kind}
           format={format}
           iface={form.iface}
-          initialName={form.iface?.name ?? nextInterfaceName(prefix, interfaces)}
-          checkName={(name) => interfaceNameError(name, prefix, interfaces)}
+          initialName={form.iface?.name ?? nextInterfaceName(prefix, interfaces, firstNumber)}
+          checkName={(name) => interfaceNameError(name, prefix, interfaces, firstNumber)}
           path={(name) => interfacePath(node, name)}
           target={target}
           notice={
@@ -169,7 +226,7 @@ export default function VirtualInterfaces<V extends InterfaceOptions>({
               </Alert>
             )
           }
-          checkMtu={mtuIpv6Error}
+          checkMtu={(values) => checkMtu?.(values, mtuOf) ?? mtuIpv6Error(values)}
           onClose={() => setForm(undefined)}
         />
       )}

@@ -5,6 +5,13 @@ export interface FormState<V> {
   submitted: boolean
 }
 
+/** What a component gets that shows some fields of any form that has them. */
+export interface PartialForm<V> {
+  values: V
+  update: (key: keyof V, value: V[keyof V]) => void
+  submitted: boolean
+}
+
 /** The value of one field and how to change it. */
 export function fieldOf<V>({ values, update }: Pick<FormState<V>, 'values' | 'update'>) {
   return <K extends keyof V>(key: K) => ({ value: values[key], onChange: (value: V[K]) => update(key, value) })
@@ -15,9 +22,10 @@ export function keptEntries<T extends { queued?: string }>(entries: T[]): T[] {
   return entries.filter((entry) => entry.queued !== 'deleted')
 }
 
-/** What is wrong with the name of something that has to exist. */
-export function missingError(value: string, names: string[], noun: string): string | undefined {
-  return value && !names.includes(value) ? `There is no ${noun} ${value}.` : undefined
+/** What is wrong with the name of something that has to exist. Nothing as long
+ * as the `names` aren't known. */
+export function missingError(value: string, names: string[] | undefined, noun: string): string | undefined {
+  return value && names && !names.includes(value) ? `There is no ${noun} ${value}.` : undefined
 }
 
 /** Changes several fields of a SettingsForm at once. */

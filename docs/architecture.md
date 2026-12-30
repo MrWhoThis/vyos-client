@@ -271,9 +271,10 @@ different VyOS REST endpoints and never conflated:
   what lists and forms read and write.
 - **Operational data** (`GET /api/system/info`, `/api/system/resources`,
   `/api/interfaces`, `/api/neighbors/{family}`, `/api/routes`,
+  `/api/protocols/bfd/sessions`, `/api/protocols/igmp-proxy/status`,
   `/api/dhcp/leases`, `/api/dhcpv6/leases`, `/api/dhcp/client-leases`,
   `/api/container/states`, `/api/vpn/ipsec/tunnels`, `/api/interfaces/wireguard`,
-  `/api/interfaces/openvpn`,
+  `/api/interfaces/openvpn`, `/api/vpn/dmvpn/peers`,
   `/api/vpn/users/{server}` and others) — what's
   actually *running*, via VyOS's `/show` op-mode endpoint
   (`vyos.Client.Show`) and its
@@ -360,6 +361,8 @@ color the states on the pages, so that a hint and its page never disagree.
   this in memory.
 - Errors of interfaces count from the first answer after the app was opened. The
   recording of the throughput (below) compares them on every page.
+- OSPF neighbors in a VRF are not checked: every page would have to ask for the
+  configuration of the VRFs first, also on routers without any.
 - If a state can't be loaded, its hints disappear, and a line on the
   Dashboard names it. The app never says that everything is fine.
 
@@ -373,38 +376,51 @@ throughput charts needed it — `Interface.RxBytes`/`TxBytes`
 "no stats reported" and "genuinely zero traffic" stay distinguishable.
 These are still just a snapshot, though: VyOS/the kernel only ever
 reports a running total, never a rate, and the backend itself is
-stateless (no history kept between requests, same as everywhere else in
-this section) — so turning two cumulative snapshots into a bytes/sec
+stateless (it only keeps the last reading for a few seconds, see below) — so turning two cumulative snapshots into a bytes/sec
 figure is entirely a frontend calculation
-(`frontend/src/store/liveCharts.ts`), the same way
-`useSampleHistory.ts` accumulates the CPU-load/memory-used history
-those two charts show.
+(`frontend/src/store/liveCharts.ts`), which also accumulates the history
+of CPU load, memory and storage.
 
-Throughput is recorded app-wide, not just on the Dashboard:
-`useThroughputRecorder` (mounted once in `Layout`) polls
-`useInterfaces` every 2 seconds on every page and records the last 5
-minutes for every interface, so the Dashboard chart opens pre-filled
-with whatever was recorded while the app was open. This was chosen
-over having the backend collect in the background, which would keep the
+All of it is recorded app-wide, not just on the Dashboard:
+`useLiveChartsRecorder` (mounted once in `Layout`) polls the
+interfaces every 2 seconds on every page and records the last 5
+minutes for every interface, so the Dashboard charts open pre-filled
+with whatever was recorded while the app was open. CPU, memory and
+storage need four op-mode commands, about a second on VyOS 2025.11, so
+they are polled every 10 seconds on pages other than the Dashboard, and
+for the first time 10 seconds after the app was opened: the page itself
+comes first.
+
+While the browser tab is in the background, everything is polled every
+10 seconds. Browsers slow this down further after some minutes, and
+nothing is recorded while the computer sleeps.
+
+For this, more open tabs don't mean more requests to the router: they say
+with `maxAge` how old a reading may be, and the backend answers with the
+last one if it is new enough (`shared_reading.go`). Every request that
+can change something makes the last reading too old, so a commit shows
+at once. Rates are calculated with the time of the reading
+(`measuredAt`), not with that of the answer.
+
+This was chosen over having the backend collect in the background, which would keep the
 router busy when nobody is looking and end the backend's statelessness.
 The trade-off: a page reload, a new tab, or the first visit starts
 empty. Logout clears the recording. Since every poll renews the login,
 recording pauses after 5 minutes without mouse or keyboard input on
 any page but the Dashboard, so an unattended tab is still signed out,
-about 35 minutes after the last input (see
+about 35 minutes after the last input. The time doesn't run in a
+background tab, which stays signed in (see
 [security.md](security.md#session-model)). Pausing drops the recording,
-so a paused Rate column shows "—" rather than an old rate. CPU and
-memory are still polled only while the Dashboard is open.
+so a paused Rate column shows "—" rather than an old rate.
 
-All of these poll every 2 seconds (`LIVE_CHART_REFETCH_MS`, via
-`useSystemResources`/`useInterfaces`'s `refetchIntervalOverride`
-parameter) rather than at the shared 15/30/60s preference above. Even
+While the Dashboard is open, all of these poll every 2 seconds
+(`LIVE_CHART_REFETCH_MS`) rather than at the shared 15/30/60s preference above. Even
 though it's the same synchronous op-mode round-trip described above,
 firing it every 2 seconds is a meaningfully higher rate than anything
 else in this app asks of the router, so the "Live charts" toggle (kept
 in the same in-memory store, so "off" stays off across page changes
 until a reload) turns it off: the shared preference then applies again.
-Turning it off also drops the throughput recording, so an old rate is
+Turning it off also drops the recording, so an old rate is
 never shown as current when the Dashboard is opened later; the charts say
 "Live charts are off" instead. `UsageChart.tsx` (a hand-rolled
 SVG line/area sparkline, not a charting library dependency — matching
@@ -606,9 +622,9 @@ never at the live-chart cadence.
 
 ### Tunnels and other virtual interfaces
 
-- `VirtualInterfaces` is the page of every type without VLANs. A new type needs
-  its format and fields, a page, a route, and a row in `MORE_PAGES`,
-  `MorePage.tsx` and `searchEntries.ts`.
+- `VirtualInterfaces` is the page of every type without VLANs, and `InterfaceCards` of
+  those with VLANs. A new type needs its format and fields, a page, a route, and a row
+  in `MORE_PAGES`, `MorePage.tsx` and `searchEntries.ts`.
 - `frontend/src/lib/tunnelForm.ts` says which options each kind of tunnel uses.
   VyOS rejects some of the others and ignores the rest. A field that doesn't fit
   the kind stays visible while it has a value, so that nothing is lost unseen.
@@ -622,9 +638,164 @@ never at the live-chart cadence.
   `frontend/src/lib/interfaceUses.ts` looks for the name in the whole configuration
   to warn about it.
 - 127.0.0.1 and ::1 always stay on `lo`, whatever the configuration says.
+- VXLAN, GENEVE and L2TPv3 need 50 bytes for each packet, and VXLAN and GENEVE 70 over
+  IPv6. If VXLAN has a `source-interface`, Linux refuses a larger MTU than what fits,
+  and the commit crashes, also with the default of 1500. So the form asks for a smaller
+  one. MACsec always needs 40 bytes less than the interface below.
+- VXLAN accepts VLANs and `neighbor-suppress` only in a bridge, and `external` next to
+  other VXLAN interfaces only with `vni-filter`. `vxlanProblems` finds that in the queue.
+- VyOS accepts some options that Linux doesn't, and then crashes: a flow label for
+  IPv4 or `inherit`, a VNI filter without `external`, and the same VNI, port and other
+  side twice. The forms treat them as errors.
+- The other end of a VXLAN, GENEVE or L2TPv3 tunnel can't be a VRF of the same router.
+  To test them, it takes a network namespace.
+- MACsec with MKA is only up while another device has the same keys. The name of the
+  key (`ckn`) is no secret, the devices send it unencrypted. With MKA but without
+  `encrypt`, VyOS doesn't use the keys and nothing gets through. A name with an odd
+  number of digits is accepted, but the service doesn't start.
+- VyOS accepts another `source-interface` for a pseudo-Ethernet interface, but doesn't
+  move it before the next start.
+- The two ends of a virtual cable have to name each other, so the form of one end also
+  adds the other. VyOS can't take an end out of a network namespace, and can't add
+  VLANs to it there. It deletes a cable to a namespace only if the end in the
+  namespace has the lower number, or together with the namespace.
+- As long as a VLAN of a virtual Ethernet interface redirects or copies traffic, every
+  commit with QoS crashes.
+- A disabled input interface drops everything that is redirected to it.
+- VLANs in VLANs are `vif-s` and `vif-c`. `parseVlans` returns all three kinds, with
+  100.200 as the number of an inner one. Linux allows 15 characters for the name of an
+  interface, which long numbers can exceed.
 - With NAT, a tunnel whose own packets go through a VRF receives nothing (measured
   with SIT and GRE between two ends on one router). An empty `nat` node is enough for
   that. The end outside of the VRF still receives.
+
+### Wi-Fi, mobile connections and 802.1X
+
+- VyOS checks little of a Wi-Fi network: hostapd refuses the rest, and the network just
+  doesn't start. `frontend/src/lib/wirelessForm.ts` therefore sets what has to fit
+  together: one choice for band and generation, and one for the width of the channel, which
+  is up to four options. Each combination was tried with virtual cards.
+- With WPA3 and no `capabilities`, the commit crashes. An empty `capabilities ht` is enough
+  to avoid that. The default of VyOS, WPA and WPA2 without a cipher, ends in TKIP, which
+  switches off everything newer than 802.11g.
+- As an access point, VyOS writes RADIUS servers without their address, so WPA Enterprise
+  doesn't work, on 2025.11 and on rolling. As a client, it only joins networks with WPA.
+- The Wi-Fi password is `passphrase` before 2026.11, and `password` since then.
+  `passwordLeaf` goes by what is configured, and otherwise by the version.
+- `security station-address mode accept` means everyone but those in `deny`, and `deny`
+  nobody but those in `accept`.
+- Without a Wi-Fi card, VyOS crashes before it checks anything. The backend replaces that
+  error with a sentence.
+- `GET /api/interfaces/wireless` asks for the connected devices of each network that is on
+  the air (0.3 seconds each). There is no list of nearby networks: a scan takes 5 to 13
+  seconds, interrupts the devices, and finds nothing from an access point.
+- `GET /api/interfaces/wwan` has the reception of the modems. 2025.11 prints it in the
+  format of the modem's own tool, so nothing is shown there.
+- Without a modem, each commit that changes a mobile connection waits for it for a minute,
+  longer than the app waits for VyOS. 2025.11 fails instead, also if it is disabled.
+- VyOS never sets a default route through an SSTP connection, although it has options for
+  it. It puts the interface into its VRF only with the next commit after it has connected.
+- 802.1X only works with a private key without a passphrase. VyOS rejects the others,
+  although it has an option for the passphrase. It also rejects an empty `eapol`.
+- Linux can simulate Wi-Fi cards that reach each other (`mac80211_hwsim`, part of the VyOS
+  image). The e2e test loads it, and connects a client to an access point.
+
+### DMVPN
+
+- One page for two parts of the configuration: `protocols nhrp tunnel` and the
+  `vpn ipsec profile` that encrypts it. VyOS has no option for the role: a tunnel
+  with an entry in `nhs` is a spoke, all others are hubs
+  (`frontend/src/lib/dmvpnForm.ts`).
+- `GET /api/vpn/dmvpn/peers` is `show ip nhrp cache`, which takes about 0.1 seconds and
+  is the same on 2025.11 and rolling. A spoke is connected if it has an entry `nhs` for
+  its hub. FRR drops a router that is gone only after the hold time.
+- While `protocols nhrp` has any tunnel, VyOS rejects each change to **every** tunnel
+  interface with an address that doesn't end with `/32`, so also with IPv6. The page names them.
+- VyOS crashes if `protocols nhrp` is left without a tunnel, so it goes with the last one.
+- 2025.11 accepts an NHRP tunnel without its interface or network ID, and then nothing
+  works. Newer versions reject it. The form always asks for both.
+- NHRP also works between two tunnels on the same router, which the e2e test uses. IPsec
+  doesn't: it was tested once by hand between two VMs, with rolling.
+
+### IPsec, L2TP, PPTP, SSTP and OpenConnect
+
+- VyOS restarts IPsec if `options threads` or `options dos-protection` change, which cuts
+  all tunnels. All other changes keep them. `vpn ipsec interface` only counts when IPsec
+  starts the next time. The form warns about both.
+- `vpn ipsec log subsystem` does nothing. Neither does `disable` below the
+  `identity-based-config` of OpenConnect: VyOS still uses the files. The hints say so.
+- Every change to L2TP or PPTP restarts the server and disconnects its users.
+- 2025.11 and 2026.02 crash at the commit with `local port` of a remote access connection. The hint says so.
+- An interface that a tunnel takes its address from has to use DHCP at that time.
+- PPPoE and IPoE servers run on the same daemon as L2TP, PPTP and SSTP, see the next section.
+- What VyOS calls the maximum of concurrent sessions only limits how many are signing in
+  at the same moment (`max-starting` of accel-ppp).
+
+### PPPoE and IPoE servers
+
+`AccelPppServer` is the page of all five servers on accel-ppp, and `vpnAccelPppForm.ts`
+has their options. `accelInterfaceForm.ts` has what only these two have: interfaces, and
+the devices of IPoE. Checked with real clients on 2025.11 and rolling:
+
+- VyOS restarts IPoE for every change. The devices only come back when they renew
+  their lease. PPPoE is only restarted for interfaces, pools and authentication, and
+  reloaded otherwise. A reload keeps the sessions, but loads no modules, so IPv6
+  and scripts have to wait for a restart.
+- After a reload without `any-login`, PPPoE still accepts every password. Only a restart
+  ends that. With `any-login`, the address and limits of a user don't count.
+- IPoE signs a device in with its interface as the name and its MAC address as the
+  password. Of several devices with the same interface and VLAN, only the first in
+  the configuration gets in.
+- The kernel module that reports missing VLANs has one listener. If the PPPoE and the IPoE
+  server both run, `vlan-mon` only works for the one that started last, also if the
+  other one doesn't use it.
+- 2025.11 has no `any-login` and no times for the leases of IPoE.
+- `show pppoe-server sessions` and `show ipoe-server sessions` take 0.1 to 0.5 seconds.
+
+### Connection tracking, traffic export and IP options
+
+- A rule below `system conntrack timeout custom` replaces **all** timeouts of its connections:
+  those it doesn't set get the defaults of VyOS, not `firewall global-options timeout`. The first
+  matching rule counts. 2025.11 applies the rules before the connection is tracked, so they do
+  nothing there.
+- A rule below `system conntrack ignore` without a condition matches everything. In the IPv6
+  ones, VyOS accepts a MAC group but ignores it. It rejects `!` for the protocol and the
+  interface, and `tcp_udp`.
+- An event below `system conntrack log event` without protocols logs all of them. Without any
+  event, the logger doesn't start. The form therefore removes the node with its last protocol, and
+  `log` with the last event.
+- `system frr` only writes a file that FRR reads when it starts. VyOS 2025.11 can't use
+  NetFlow version 5, and no version can use an engine ID together with it.
+- On rolling, each commit that changes `system ipv6` switches off duplicate address detection on
+  all interfaces if `strict-dad` isn't set, until an interface changes or the router restarts.
+- There is no live state of NetFlow and sFlow: `show flow-accounting` prints every connection in
+  memory, `show sflow` takes 2 to 4 seconds, and neither knows whether the collector gets anything.
+
+### VPP dataplane
+
+- The pages are an area of their own at `/system/vpp`, but not in the menu, because few routers use
+  VPP. The way there is a row under System > More, and the search.
+- Until 2026.02, VyOS had an early VPP with its options in other places (`vpp interfaces`,
+  `vpp nat44`, `driver` for each card). `hasOldVpp` in `frontend/src/lib/vppForm.ts` goes by the version,
+  and the pages then only say so.
+- VyOS wants 8 GB of memory, 4 cores, isolated CPUs and huge pages. The last two are `system option
+  kernel` and only count after a restart. `vppNeeds` calculates the memory like
+  `config_resource_checks/memory.py` of vyos-1x, for one NUMA node.
+- A card that moves to VPP disappears from the kernel, and a tap interface with the same name, address
+  and MAC takes its place. Measured on a VM: connections through the card stop for 13 to 15 seconds when
+  it moves and at each change below `vpp settings`, and for 2 when it returns. While VPP is stopped,
+  the interface doesn't exist at all.
+- The tap only gets what is for the router itself or for a card outside of VPP. So the firewall
+  still protects the router, but not the networks behind it, and the counters in `show interfaces` are too low.
+- An outside interface of NAT44 drops connections to the router itself, unless an exclusion with
+  `external-interface` allows them. CGNAT drops them on both sides, and an exclusion of the address didn't help.
+  An ACL drops what no rule permits, also for the router.
+- The pools and exclusions of NAT44 only accept whole interfaces, although the sides can be VLANs.
+- VyOS rejects an empty `acl ip`, `acl mac`, `address-pool translation` and direction of an ACL, so
+  they go with their last entry. It rejects the removal of `vpp` while `interfaces vpp` or the
+  `vpp-exporter` exist. `frontend/src/lib/vppProblems.ts` says so before the commit.
+- `GET /api/vpp/status` is `show interfaces vpp`, which takes 0.3 to 0.9 seconds and also says why VPP
+  doesn't run. `show vpp status` says more, but 2026.11 doesn't have it yet.
 
 ### Diagnostics
 
@@ -1107,8 +1278,45 @@ thousands of them.
 VyOS rejects rules with empty nodes, so the last option of a node is removed
 together with the node.
 
-Policy routes (`policy route` and `route6`) use the same form and list.
-`ruleAbilities` says which actions and options each kind of ruleset has.
+Policy routes (`policy route` and `route6`), the chains before connection
+tracking (`prerouting raw`, `output raw`) and those for bridges use the same form
+and list. `ruleAbilities` says which actions and options each kind of ruleset has.
+A bridge rule can match IPv4 and IPv6, so it has fields for both.
+
+## Raw chains, bridge firewall and flowtables
+
+Checked with real traffic on the oldest supported release and on rolling:
+
+- `accept` in a raw or bridge chain only ends that chain: `input` and `forward`
+  still check the packet. `drop` is final. `notrack` and `offload` go on with the
+  next rule.
+- Untracked traffic matches no connection state. Both directions need a rule with
+  `notrack`, those of the router itself in `output raw`. In a custom ruleset that a
+  raw chain jumps to, `state invalid` matches everything.
+- `notrack` does nothing for interfaces in a VRF, because VyOS gives their packets a
+  conntrack zone before it.
+- VyOS accepts the action `jump` in `output raw`, but has no node for its target. It
+  has `default-jump-target` in `prerouting raw`, but no default action `jump`. The
+  form offers neither, nor `set connection-mark` in `output raw`, which does nothing.
+- The bridge chain `input` sees everything that goes from a port to the router, also
+  to be routed, and `output` the way back. A `drop` there also cuts off this app, if
+  the user comes through a bridge. Interfaces are the ports, never the bridge.
+- `notrack` in the bridge chain `prerouting` works for traffic to the router. Between
+  ports, it does nothing if any bridge rule or the global state policy matches a
+  connection state.
+- nftables rejects bridge rules that mix IPv4 and IPv6, a VLAN with IP options
+  unless `ethernet-type` is `802.1q`, a jump next to an IPv6 group, any `ipsec`
+  option, and `reject` as the default of a ruleset for `forward` or `output`. The
+  form checks that, because VyOS 2025.11 can't recover if this happens to the first
+  commit with a firewall: all later ones fail too until a restart.
+- If a bridge rule has IPv4 and IPv6 groups, VyOS looks for the IPv6 one among
+  those for IPv4.
+- The rules only count the first packets of an offloaded connection, and their limits,
+  logs and changes don't apply to the rest. Queueing on the interface does. With one
+  interface missing in the flowtable, only one direction is offloaded. ICMP never is.
+- An interface can only be in one flowtable. `offload` in a ruleset that also gets
+  traffic from `input`, `output` or `prerouting` fails the commit.
+- `show firewall` has the hits of all these chains.
 
 ## Countries and groups that change by themselves
 
@@ -1133,6 +1341,59 @@ Checked on the oldest supported release and on rolling:
 - Next to `dynamic-address-group`, VyOS ignores a domain or remote group on the same
   side without an error. The form says so.
 
+## Telegraf, Suricata and config sync
+
+Checked on the oldest supported release and on rolling. VyOS accepts all of these
+without an error, so the pages have to say them:
+
+- **Telegraf** without a target restarts all the time. VyOS ignores `source`, puts the
+  port behind the address of InfluxDB and Loki, and only uses the login of
+  `prometheus-client` if it has both parts. If a target can't be reached, stopping
+  Telegraf takes up to 90 seconds, longer than the app waits for a commit.
+- **Blackbox exporter:** the same name for a ping and a DNS check, or an unknown type of
+  record, keeps it from starting. On 2025.11, pings always fail, because the exporter
+  isn't allowed to send them.
+- **OWAMP and TWAMP servers** always listen on 861 and 862, whatever `port` says.
+- **Suricata** only logs. Its rules come with `update suricata`, which the API can't run:
+  the page offers a scheduled task that runs the same script. If the rules refer to a
+  group that isn't configured, or without internet, the script fails without an error.
+  `ShowSuricataRules` therefore looks at the size of the file. With all rules of
+  Emerging Threats Open, Suricata took 1.2 GB of memory.
+- **Config sync** runs after a commit that changes one of its sections, then copies all of
+  them, and doesn't check the certificate of the second router. An empty area, such as `section interfaces`,
+  copies all of it, so the app deletes it with its last part. The commit succeeds
+  whatever happens. Only if the second router can't be reached, VyOS says so in its answer
+  to the commit, which the app doesn't show. What the second router refuses is only
+  recorded there. It doesn't save what it gets.
+- A config sync to the router itself would block the API of 2025.11, so the end-to-end
+  test uses a server of its own.
+
+## Web proxy and stunnel
+
+Checked with real requests on rolling, and the web proxy also on the oldest supported
+release, which has no stunnel. VyOS accepts all of these without an error:
+
+- **Web proxy:** Squid lets in every address, and gets to everything that the router
+  reaches, also to its own services on 127.0.0.1. A transparent address gets no
+  traffic without a NAT rule of the user. Two `cache-peer` with the same address keep
+  Squid from starting, and with `cache-peer` it only asks parents. With a login, the
+  limits for ports don't apply. Removing the web proxy always takes half a minute.
+- **URL filter:** a rule without a group, or with one that has no addresses, makes
+  squidGuard give up on its configuration, and everything is allowed. On 2025.11, a rule
+  whose first list is `local-block-url` does the same. VyOS ignores `time-period`,
+  `auto-update` and everything in a group but its addresses, and in rules also
+  `redirect-url`, `log`, `enable-safe-search` and `allow-ipaddr-url`.
+- A blocked encrypted website gets the redirect as an answer to `CONNECT`, which browsers
+  show as a failed connection. The default page `block.vyos.net` doesn't exist.
+- **Categories** come with `update webproxy blacklists`, which the API can't run: the page
+  offers a scheduled task that runs the same script, and a second one that reloads Squid,
+  because it goes on with the old lists otherwise. They take 450 MB, and VyOS keeps the
+  previous ones too. A category that wasn't there at the commit only works after the next
+  one that changes the web proxy. `ShowWebproxyLists` looks at the directory for the date.
+- **Stunnel** checks no certificate, also with `ssl ca-certificate`, because VyOS doesn't
+  set `verifyChain`. A server with keys and a certificate lets in clients without a key,
+  and a client with a key accepts servers without one.
+
 ## Policy routes: what happens to the traffic
 
 Checked with real traffic on the oldest supported release and on rolling:
@@ -1151,6 +1412,159 @@ Checked with real traffic on the oldest supported release and on rolling:
   a rule with `recent`. These have no field.
 - `show policy route` has columns for hits, but VyOS looks for the counters in a
   chain that doesn't exist. So there is no button for them.
+
+## Failover routes: what VyOS really does
+
+A service of VyOS pings (or finds with ARP or TCP) the targets of each gateway and adds
+a kernel route for each one that answers. Checked with real traffic on the oldest
+supported release and on rolling:
+
+- The routing service (FRR) prefers a kernel route to all of its own, whatever their
+  distance: static and DHCP routes to the same destination are gone from the kernel
+  while any gateway answers, and come back after the last one. So they are what comes
+  after the failover. Only a gateway with the metric 20, that of FRR's routes, is never
+  added next to one.
+- A ping goes out of the gateway's interface, but as long as that gateway has no route
+  yet, the kernel takes the target for a neighbor there and gets no answer. Behind
+  another gateway, a line that has failed never comes back that way. A target beyond the
+  gateway therefore needs a static route of its own, which the form offers to add.
+  PPPoE needs none.
+- A check with TCP isn't bound to an interface. Without a route of its own, it succeeds
+  over any other line.
+- The gateways of all routes are checked one after the other, with a pause after each.
+  Changing one gateway removes the route with all its gateways until their next check.
+- Two gateways with the same metric can't be active together: the first one stays until
+  it fails.
+- For PPPoE, any address works as the gateway together with `onlink`.
+- Static routes have no `onlink`: one whose next hop is outside of the networks of its
+  interface stays inactive. It works with a second route to the next hop itself, over the
+  interface. The form explains this instead of offering a route that is never used.
+- The routes for the checks belong to nothing: deleting the failover route leaves them, so
+  the page names them.
+- The service only stops at the end of a pause. With more than 90 seconds, systemd kills
+  it before, and the route of the last deleted entry stays in the kernel.
+- Open connections break when the line changes, and each line needs its own source NAT
+  rule.
+
+VyOS 2025.11 can't delete a VRF while there is a `static` node or a routing protocol in
+it, not even an empty one, if other VRFs stay. Deleting both in the same commit fails too.
+So the page deletes that node with the last static route.
+
+A commit that only deletes whole protocols of a VRF, such as `vrf name red protocols ospf`
+or `static`, never reaches FRR: the routes and sessions stay until the next commit that adds
+or changes something. The pages say so before they delete one. Deleting a part of a protocol
+works.
+
+There is no operational command for failover routes. `GET /api/routes/kernel` reads
+`show ip route kernel`, a text, because VyOS only has JSON for all routes together, which
+can be the whole internet.
+
+## BFD, fixed ARP entries and the IGMP proxy: what VyOS really does
+
+Checked on the oldest supported release, the newest Stream release and rolling:
+
+- Static routes, BGP and OSPF start BFD sessions of their own. `show bfd peers` lists them
+  as `dynamic`, next to the `configured` ones. VyOS 2025.11 doesn't tell after which
+  time a loss is noticed.
+- VyOS always hands the default timers of a peer to FRR, and FRR takes them for "not set"
+  if there is a profile. So a timer of the peer that is the same as the default doesn't
+  win over the profile.
+- FRR rejects echo timers for a peer behind other routers, and the commit fails. It drops
+  a source address of the other IP version without an error.
+- VyOS rejects a peer with a link-local address behind other routers: it needs an
+  interface, which a multi-hop peer can't have.
+- VyOS deletes a VRF that a BFD peer uses, and then rejects every later change of BFD.
+- A route whose BFD profile doesn't exist uses the default timers. A peer without its
+  profile is rejected.
+- VyOS accepts a fixed ARP entry on an interface that doesn't exist and then does nothing,
+  so the page compares the entries with the ARP table. On 2025.11, an entry stays in the
+  kernel if the node above it is deleted instead of the entry itself.
+- There are no fixed entries for IPv6.
+- VyOS only clears the kernel's list of neighbor proxies while there is an IPv4 address in
+  the configuration, or if there is none at all. If the last IPv4 address is deleted and
+  IPv6 ones stay, the router goes on answering for it. The other way round works.
+- The neighbor proxy answers for an IPv4 address only while the route to it leads through
+  another interface. For an IPv6 address it always answers, also if a device there has it.
+- The IGMP proxy needs an IPv4 address on the upstream interface. Without one, the commit
+  succeeds, but the proxy stops at once.
+- The groups that the upstream interface has joined are the channels that somebody
+  watches. The counters of `show ip multicast interface` also count what the firewall drops
+  afterwards in `forward`.
+
+`GET /api/access-addresses` returns the gateways of the default route, the address that
+the request comes from, and the network and gateways of the route to it (`show ip route
+<address>`). The form of a fixed ARP entry warns about these addresses, because a wrong
+entry cuts them off. The pages of static and failover routes warn if a route is the one
+to the user's device, or a more specific one. Behind a reverse proxy or NAT, the address
+isn't that of the user's device, and there is no such warning. If VyOS doesn't answer, the
+response still has the address, and is `incomplete`.
+
+## OSPF: what FRR does with the options
+
+VyOS commits some options that FRR ignores, and others that it can't remove again. Checked
+with two routers, one of them in a VRF, on the oldest supported release and on rolling:
+
+- The MD5 keys of a virtual link only work if area 0 has the authentication `md5`.
+  Otherwise the link comes up without any check. In 2025.11, the same is true for a
+  password and `plaintext-password`. The password of an interface needs it for the area too.
+- A `range` with `not-advertise` is announced again as soon as it also has a `cost` or
+  `substitute`.
+- OSPFv2 ignores the area type and `shortcut` in area 0, OSPFv3 doesn't. A
+  `summary-address` of 0.0.0.0/0 is ignored too.
+- `redistribute table` in a VRF takes the tables of the router itself. In 2025.11, it does
+  nothing there.
+- FRR rejects blocks with less than 17 labels, and a `global-block` that contains labels
+  from 15000 to 15999, its default for the `local-block`.
+- FRR rejects a virtual link in area 0 and in a stub area or NSSA. The commit fails, but
+  FRR has already taken over a part of it, and neighbors can be lost.
+- A new router ID only applies after a restart, as long as there are neighbors.
+  `capability opaque` restarts all neighbors at once.
+- If several access lists filter the same source of redistributed routes, only the last
+  one works. One that doesn't exist filters nothing.
+- After a summary with `no-advertise` is deleted, FRR announces it until the next change
+  of any routing protocol.
+- Segment routing, traffic engineering, LDP sync and opaque LSAs only work outside of VRFs.
+  FRR also copies traffic engineering and the prefixes and labels of segment routing into
+  the OSPF of each VRF, where VyOS can't remove them: it then rejects every later change of
+  a routing protocol.
+- VyOS can't delete a segment routing prefix with `explicit-null` or `no-php-flag`: the
+  option has to go one commit earlier. The same applies to a `global-block` other than
+  16000 to 23999 without a `local-block` of its own: it has to be set to these first.
+  Even after OSPF is deleted, FRR remembers the block.
+- FRR crashes if a VRF is deleted while its OSPF has a virtual link that is up. VyOS
+  removes the VRF first and tells FRR at the end of the commit, so it depends on whether
+  a hello is due in between. The OSPF of the router itself is then gone too, and commits
+  fail for a minute or longer.
+
+The live neighbors of a VRF come from `show ip ospf vrf <name> neighbor json` and the same
+for OSPFv3, which has no JSON.
+
+## Route maps and access lists: what FRR does with them
+
+VyOS checks little here and hands the rules to FRR. Checked with real routes on
+rolling:
+
+- An access list only filters routes. Its source is compared with the address of the
+  route, and the destination of an extended list (100 to 199, 2000 to 2699) with its
+  **netmask**, not with an address that traffic goes to. The source says nothing about
+  the length: 192.168.0.0 with 0.0.0.255 also matches 192.168.0.0/16. A network without an
+  inverse mask stands for one address in a standard list, and makes the commit fail in an
+  extended one. One with bits that the mask ignores, such as 192.0.2.7 with 0.0.0.255,
+  never matches.
+- IPv4 access lists need a number: VyOS ends with a Python error for names.
+- If a rule goes on with another one (`on-match` or `continue`), a later rule has to
+  match too, or the route is denied. It is accepted if there is no later rule. A jump
+  to a missing number ends at the next higher one, and FRR rejects a jump backwards.
+- A route matches either the IPv4 or the IPv6 conditions of a rule, never both.
+- A condition that a protocol doesn't know, such as the length of a prefix in BGP, or the
+  metric and the source protocol in OSPF, is missing there without an error, and the rule
+  matches more than it seems to.
+- Lists that VyOS doesn't look for, such as access lists and AS path lists, can be
+  missing: the rule then never matches. A missing route map in `call` is ignored.
+- `as-path prepend` together with `prepend-last-as` passes the commit, but BGP drops
+  the whole rule.
+- VyOS refuses to delete some lists that are in use, and not others. `policyUses.ts`
+  finds all uses, and the page asks before it deletes one.
 
 ## NAT rules: load balancing, mappings and names
 
@@ -1196,10 +1610,73 @@ oldest supported release and on rolling:
   services on these ports can't be reached anymore.
 - Jool takes the packets before the firewall sees them. The chains `forward`,
   `input` and `output` don't filter them for other hosts, only `prerouting raw`
-  for IPv6 does. Connections to the router's IPv4 address arrive as if they came
+  for IPv6 does, by a destination in the prefix of NAT64. Connections to the router's IPv4 address arrive as if they came
   from the router itself, so rules for IPv6 or for the device don't match them.
   Source NAT doesn't change translated packets either. The page warns about it.
 - VyOS has no command that shows what NAT64 does, so there are no hits.
+
+## CGNAT: fixed ports for each customer
+
+`nat cgnat` is unrelated to the CGNAT of VPP. `natCgnatForm.ts` calculates like VyOS how
+many customers fit, and finds what the commit would reject. Checked with real traffic on
+2025.11 and rolling:
+
+- VyOS hands out the ports in the order of the addresses, also for the first and last
+  address of a network. It translates everything that customers send through the
+  router, whatever the interface.
+- CGNAT and source NAT are two tables with the same priority. The one that was created last
+  comes first, and that changes with each commit of source NAT. A source rule that
+  excludes the customers makes it certain, so the page warns until there is one.
+- A changed pool ends all connections of the customers. Connections that are older than
+  CGNAT itself stay untranslated until they end.
+- It needs the `nat` node, which stays behind empty when CGNAT is removed, like for other
+  NAT rules. See "Tunnels and other virtual interfaces" for what that does to tunnels
+  through a VRF.
+
+## BGP: what VyOS and its routing service do with the settings
+
+The pages below Protocols > BGP get the place of the routing protocols from
+`BgpPages`: `protocols` for the router itself. A VRF has the same options at
+`vrf name <name> protocols`, except for the two queue limits, which exist only once.
+
+- **Filters:** VyOS switches off FRR's `ebgp-requires-policy`. A neighbor in
+  another AS without a filter then exchanges everything. With the parameter, it
+  exchanges nothing in that direction. Prefix list, route map, AS path list, access
+  list and the `unsuppress-map` count as a filter.
+- **Missing lists:** VyOS rejects a missing route map or prefix list of a neighbor.
+  It accepts one in `filter-list`, `distribute-list`, `default-originate`,
+  `network` and `redistribute`, and then nothing passes.
+- **Restarts:** changes of the system AS, router ID, graceful restart,
+  `suppress-fib-pending`, `reject-as-sets`, `as-notation` and the confederation
+  identifier end all sessions. For a neighbor, these are its addresses, password,
+  TTL options, port, own AS, some capabilities and address families.
+  `restartsAllSessions` and `restartsSession` have the lists. A new cluster ID only
+  ends the sessions in the own AS, and a change of the `confederation peers` those with
+  every AS in the list, also the ones that stay. Filters and timers
+  don't restart anything, and new timers and roles wait for the next start.
+- **Empty nodes:** VyOS rejects an empty `ttl-security` next to `ebgp-multihop`,
+  `conditionally-advertise`, `tcp-keepalive`, `distance` and `bmp`, and FRR an empty
+  `bestpath peer-type`. An empty
+  `attribute-unchanged` means all three attributes.
+- **Rejected by FRR:** a hold time of 1 or 2, only some of the four values of
+  dampening, `remove-private-as` and `as-override` in the own AS, and a peer group of
+  another AS as `route-reflector-client`. The message of VyOS then doesn't say why.
+- **No effect:** `path-limit` of an IPv6 network never reaches FRR, and the keepalive
+  interval does nothing without the hold time. `parameters distance` is the same as
+  the distance of IPv4.
+- **Live routes of a neighbor:** `GET /api/protocols/bgp/routes` takes `vrf`,
+  `neighbor`, `family` (`ipv4` or `ipv6`, unicast) and `kind`, and runs
+  `show bgp [vrf <name>] <family> neighbors <neighbor>` with `advertised-routes`,
+  `routes`, `received-routes` or `filtered-routes`. FRR has JSON for them, but VyOS
+  rejects a further word there, unlike after `show bgp neighbors`. So
+  `parseBGPRoutes` reads the table, by its columns, because the metric and the local
+  preference can be missing. FRR moves what is too long to the next line, writes
+  received routes one column further left, and can repeat an advertised route once per
+  path to its prefix. A route from `default-originate` isn't in the table. The last two
+  commands need `soft-reconfiguration inbound`. The page doesn't ask for more than
+  50,000 routes.
+- The BGP of the router can't be removed as long as a VRF has BGP. VyOS 2025.11
+  can't delete a VRF together with its BGP.
 
 ## Load Balancing: two unrelated features, one config-tree prefix
 
@@ -1368,10 +1845,10 @@ pre-filters accordingly rather than waiting for that error),
 `drop-tail`, `fair-queue`, `random-detect` and `network-emulator`. The
 last one fails when it reorders packets without a delay, so the form asks
 for one.
-True ingress *shaping* (as opposed to `limiter`'s policing) requires
-orchestrating an IFB pseudo-interface across three separate config
-trees (`qos`, `interfaces ... redirect`, `interfaces input`) and is
-also out of scope for now.
+Shaping of incoming traffic needs an input interface (IFB): the interface where the
+traffic arrives redirects it there, and that one has a policy for outgoing traffic.
+Measured on 2025.11 and rolling, a shaper of 2 Mbit/s lets 1.9 through. The page of
+the input interfaces and that of QoS lead to each other.
 
 Configuration needed zero backend changes, same as Load-balancing/High
 Availability — all typed modeling is frontend-only
@@ -1494,10 +1971,13 @@ statelessness over persistence-without-configuration).
 fresh token on every successfully-authenticated request via
 `SessionManager.Renew` — the original `issued_at` is preserved and a
 new `expires_at` computed (capped at `issued_at + MaxAbsoluteSessionTTL`),
-so this is still entirely stateless (no lookup, just a
-verify-then-reissue of the same self-contained token shape) while
-giving an actively-used session a sliding expiry instead of a hard
-30-minute cutoff regardless of activity.
+so this needs no stored sessions, while giving an actively-used session
+a sliding expiry instead of a hard 30-minute cutoff regardless of
+activity.
+
+The one thing the backend remembers, in memory, is which sessions were
+signed out. A poll that began before the sign-out answers with a renewed
+cookie after it, which would sign the browser in again.
 
 CSRF protection is the standard double-submit pattern: a second,
 non-HttpOnly cookie whose value the frontend echoes back as

@@ -1,7 +1,10 @@
 import { entryOps, fieldOps, readFields, type FieldPaths } from './configOps'
 import { child, entriesOf } from './configTree'
-import { hostAddressError, numberError } from './fieldChecks'
+import { blankEapol, eapolOps, parseEapol, type EapolValues } from './eapol'
+import { hostAddressError, newNameError, numberError } from './fieldChecks'
 import { blankInterfaceOptions, interfaceOptionOps, parseInterfaceOptions, type InterfaceOptions } from './interfaceOptions'
+import type { VlanId, VlanType } from './interfaceParse'
+import type { Queued } from './queuedRows'
 import type { ConfigOp } from './vyosApi'
 
 /** How to read an interface from the configuration and what to queue for it. */
@@ -21,6 +24,23 @@ export const plainFormat: InterfaceFormat<InterfaceOptions> = {
     withNode(path, before, interfaceOptionOps(path, before ?? blankInterfaceOptions, after)),
 }
 
+/** The format of a type with options of its own that are single fields. */
+export const formatWith = <F extends object>(
+  own: F,
+  paths: FieldPaths<F>,
+): InterfaceFormat<InterfaceOptions & F> => {
+  const blank = { ...blankInterfaceOptions, ...own }
+  return {
+    blank,
+    parse: (node) => ({ ...parseInterfaceOptions(node), ...readFields(node, own, paths) }),
+    toOps: (path, before, after) =>
+      withNode(path, before, [
+        ...fieldOps<F>(path, before ?? blank, after, paths),
+        ...interfaceOptionOps(path, before ?? blank, after),
+      ]),
+  }
+}
+
 /** A new interface without any options has to be created on its own. */
 export function withNode(path: string[], before: unknown, ops: ConfigOp[]): ConfigOp[] {
   return !before && ops.length === 0 ? [{ op: 'set', path }] : ops
@@ -32,21 +52,73 @@ export interface VlanValues extends InterfaceOptions {
   /** Priorities as "from:to" pairs, such as "0:1 1:6". */
   ingressQos: string
   egressQos: string
+  type: VlanType
+  /** The number of the outer VLAN, for a new one inside it. */
+  outer: string
+  /** The kind of tag of an outer VLAN, empty for the default, 802.1ad. */
+  protocol: string
 }
 
-type VlanFields = Omit<VlanValues, keyof InterfaceOptions>
+type VlanFields = Pick<VlanValues, 'ingressQos' | 'egressQos' | 'protocol'>
 
-const blankVlan: VlanValues = { ...blankInterfaceOptions, ingressQos: '', egressQos: '' }
-const VLAN_PATHS: FieldPaths<VlanFields> = { ingressQos: ['ingress-qos'], egressQos: ['egress-qos'] }
+const blankVlan: VlanValues = {
+  ...blankInterfaceOptions,
+  ingressQos: '',
+  egressQos: '',
+  type: 'vif',
+  outer: '',
+  protocol: '',
+}
+const VLAN_PATHS: FieldPaths<VlanFields> = {
+  ingressQos: ['ingress-qos'],
+  egressQos: ['egress-qos'],
+  protocol: ['protocol'],
+}
 
 export const vlanFormat: InterfaceFormat<VlanValues> = {
   blank: blankVlan,
-  parse: (node) => ({ ...readFields<VlanFields>(node, blankVlan, VLAN_PATHS), ...parseInterfaceOptions(node) }),
-  toOps: (path, before, after) =>
-    withNode(path, before, [
+  parse: (node) => ({
+    ...blankVlan,
+    ...readFields<VlanFields>(node, blankVlan, VLAN_PATHS),
+    ...parseInterfaceOptions(node),
+  }),
+  toOps(path, before, after) {
+    // What was entered before another type was chosen.
+    const { ingressQos, egressQos, protocol } = after
+    const own = {
+      ...(after.type === 'vif' ? { ingressQos, egressQos } : { ingressQos: '', egressQos: '' }),
+      protocol: after.type === 'vif-s' ? protocol : '',
+    }
+    return withNode(path, before, [
       ...interfaceOptionOps(path, before ?? blankVlan, after),
-      ...fieldOps<VlanFields>(path, before ?? blankVlan, after, VLAN_PATHS),
-    ]),
+      ...fieldOps<VlanFields>(path, before ?? blankVlan, own, VLAN_PATHS),
+    ])
+  },
+}
+
+/** The full number of a new VLAN, such as 100.200 for one in VLAN 100. */
+export const newVlanId = (id: string, { type, outer }: VlanValues) => (type === 'vif-c' ? `${outer.trim()}.${id}` : id)
+
+const isVlanNumber = (id: string) => id !== '' && !/^0\d/.test(id) && !numberError(id, 0, 4094)
+
+/** What is wrong with the number of a new VLAN. `vlans` are the others of the
+ * `parent`. */
+export function vlanIdError(id: string, values: VlanValues, parent: string, vlans: Queued<VlanId>[]): string | undefined {
+  if (!isVlanNumber(id)) return 'Enter a number from 0 to 4094.'
+  const name = `${parent}.${newVlanId(id, values)}`
+  if (name.length > 15) return `Linux allows 15 characters, and ${name} is longer.`
+  return newNameError(
+    `VLAN ${newVlanId(id, values)}`,
+    vlans.map((vlan) => ({ name: `VLAN ${vlan.id}`, queued: vlan.queued })),
+  )
+}
+
+/** What is wrong with the outer VLAN of a new one. `normal` are the numbers of
+ * the normal VLANs: an interface can't have both with the same number. */
+export function outerVlanError(input: string, normal: string[]): string | undefined {
+  const outer = input.trim()
+  if (!isVlanNumber(outer)) return 'Enter the number of the outer VLAN, from 0 to 4094.'
+  if (normal.includes(outer)) return `VLAN ${outer} is a normal one, without others inside.`
 }
 
 /** VyOS accepts more, and then fails when it creates the VLAN. */
@@ -86,6 +158,7 @@ export interface BondValues extends InterfaceOptions {
   evpnSegment: string
   evpnSystemMac: string
   evpnPreference: string
+  eapol: EapolValues
 }
 
 const blankBond: BondValues = {
@@ -104,9 +177,10 @@ const blankBond: BondValues = {
   evpnSegment: '',
   evpnSystemMac: '',
   evpnPreference: '',
+  eapol: blankEapol,
 }
 
-type BondFields = Omit<BondValues, keyof InterfaceOptions>
+type BondFields = Omit<BondValues, keyof InterfaceOptions | 'eapol'>
 
 const BOND_PATHS: FieldPaths<BondFields> = {
   members: ['member', 'interface'],
@@ -127,11 +201,16 @@ const BOND_PATHS: FieldPaths<BondFields> = {
 
 export const bondFormat: InterfaceFormat<BondValues> = {
   blank: blankBond,
-  parse: (node) => ({ ...readFields<BondFields>(node, blankBond, BOND_PATHS), ...parseInterfaceOptions(node) }),
+  parse: (node) => ({
+    ...readFields<BondFields>(node, blankBond, BOND_PATHS),
+    ...parseInterfaceOptions(node),
+    eapol: parseEapol(node),
+  }),
   toOps: (path, before, after) =>
     withNode(path, before, [
       ...interfaceOptionOps(path, before ?? blankBond, after),
       ...fieldOps<BondFields>(path, before ?? blankBond, after, BOND_PATHS),
+      ...eapolOps(path, before?.eapol ?? blankEapol, after.eapol),
     ]),
 }
 
